@@ -170,3 +170,7 @@ A script runs in its own process with the rights of the program. Output appears 
 
 Extracting RAR and 7z archives that have a password (ZIP works). Brief and thumbnail views, FTP and other network protocols, typing in the
 compare window, Double Commander plugins, Lua scripts.
+
+## License
+
+[MIT](LICENSE)
