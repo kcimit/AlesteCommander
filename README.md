@@ -39,10 +39,9 @@ Settings live in the first of these places: the `--config` directory, a `config`
 (portable), `%APPDATA%\AlesteCommander`. On the first start, colors, font, highlighting, keys, toolbar and
 favorites are taken over from Double Commander, which is only read. It is found when it is installed, and as a portable copy in
 `C:\Double Commander` or one directory deeper, such as `C:\Tools\Double Commander`. Any other place can be entered in the settings.
-Buttons for TeraCopy and JPEGView are not taken over, because copying with verification and viewing images are built in.
 
-`%COMMANDER_PATH%` is the folder of `AlesteCommander.exe`, also for programs and scripts started from it. Toolbar buttons
-that came from Double Commander and use it expect their programs there, so copy the `Programs` folder beside the exe.
+`%COMMANDER_PATH%` is the folder of `AlesteCommander.exe`, also for programs and scripts started from it. When buttons
+from Double Commander start programs in its folder through this variable, copy these programs to the same place below the new one.
 
 ## Use
 
