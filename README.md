@@ -10,6 +10,7 @@ I used Double Commander for years and like how it works, but it was too slow for
 - **Fast first.** The window doesn't wait for slow disks or network drives: directories, icons and drive names load in the background.
 - **My own tools inside.** Over the years I had collected small helper programs. Now they are commands of the file manager itself.
   More importantly, I can build in whatever I need in the future.
+- **A viewer for the formats I use often.** F3 shows images, camera raw files, PDF, Word and Markdown documents, and of course plain text, without starting another program.
 - **Windows only.** No Linux, no macOS, no DOS. It can use what Windows offers directly, without compromises for other systems.
 - **Portable.** It runs from its own folder without an installer, and can keep its settings there too. Only .NET 10 has to be on the PC.
 
@@ -38,23 +39,10 @@ Settings live in the first of these places: the `--config` directory, a `config`
 (portable), `%APPDATA%\AlesteCommander`. On the first start, colors, font, highlighting, keys, toolbar and
 favorites are taken over from Double Commander, which is only read. It is found when it is installed, and as a portable copy in
 `C:\Double Commander` or one directory deeper, such as `C:\Tools\Double Commander`. Any other place can be entered in the settings.
+Buttons for TeraCopy and JPEGView are not taken over, because copying with verification and viewing images are built in.
 
 `%COMMANDER_PATH%` is the folder of `AlesteCommander.exe`, also for programs and scripts started from it. Toolbar buttons
 that came from Double Commander and use it expect their programs there, so copy the `Programs` folder beside the exe.
-
-These programs are built in. Their buttons run these commands instead and keep their hint and icon:
-
-| Program | Command | What it does |
-| --- | --- | --- |
-| CompareNames | `cm_CompareNames` | Marks the files of the other panel that have a counterpart among the marked ones, by similar or same name, size or content |
-| UnzipFromList | `cm_UnzipEach` | Extracts each marked zip file into its own directory, overwrites what is there, and then **deletes the zip file for good**. It stays when anything in it was damaged or skipped. |
-| Nasr, directory | `cm_RenameSets` | Below the directory at the cursor: `07 Title [Site] Mar 5, 2021` becomes `Title 2021-03-05 [Site]`, images move out of a lone `images` directory and get numbers of the same length |
-| Nasr, files | `cm_PadNumbers` | Gives the numbers of the marked JPEG images the same length, also in names like `set (9).jpg` |
-| V4k | `cm_DownloadedSet` | Makes a directory name of the text that was copied from the page of a set, and moves the marked download (MP4, ZIP) there. The directories above are remembered. |
-
-All of them except UnzipFromList are taken over into one toolbar button, "Helpers", which lists them.
-
-TeraCopy and JPEGView are not needed: buttons for them are left out when settings are taken over.
 
 ## Use
 
@@ -155,6 +143,18 @@ Esc stops a long search). Files that are no text are shown as bytes, and can onl
 
 **Camera raw files** (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2 …) show the picture that the camera has stored in them. If it is smaller
 than the image of the sensor, zooming to 100 % or more loads all details; this needs Microsoft's free Raw Image Extension.
+
+## Built-in helpers
+
+These commands began as small programs of my own. They can be run from the command palette (Shift+F12), or get a key or a button in the settings.
+
+| Helper | Command | What it does |
+| --- | --- | --- |
+| CompareNames | `cm_CompareNames` | Marks the files of the other panel that have a counterpart among the marked ones, by similar or same name, size or content |
+| UnzipFromList | `cm_UnzipEach` | Extracts each marked zip file into its own directory, overwrites what is there, and then **deletes the zip file for good**. It stays when anything in it was damaged or skipped. |
+| Nasr, directory | `cm_RenameSets` | Below the directory at the cursor: `07 Title [Site] Mar 5, 2021` becomes `Title 2021-03-05 [Site]`, images move out of a lone `images` directory and get numbers of the same length |
+| Nasr, files | `cm_PadNumbers` | Gives the numbers of the marked JPEG images the same length, also in names like `set (9).jpg` |
+| V4k | `cm_DownloadedSet` | Makes a directory name of the text that was copied from the web page of a download, and moves the marked files (MP4, ZIP) there. The directories above are remembered. |
 
 ## Scripts
 
