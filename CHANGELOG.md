@@ -386,8 +386,8 @@ Also corrected:
 New:
 
 - Verify, in the copy dialog and the settings: copies are read back and compared before a move deletes the original.
-- The helper for downloaded sets is built in (`cm_DownloadedSet`).
-- The toolbar button "Helpers" lists CompareNames, both functions of the renamer for picture sets, and the helper for downloaded sets. Lists of such buttons show icons.
+- V4k is built in (`cm_DownloadedSet`).
+- The toolbar button "Helpers" lists CompareNames, both functions of Nasr, and V4k. Lists of such buttons show icons.
 - Opening a drive that BitLocker has locked brings up the unlock window of Windows, and then goes on to the drive.
 - The taskbar button shows the progress of file operations: yellow when paused, red when a question waits.
 - The version is shown in the title of the window. `cm_About` tells more.
@@ -398,9 +398,9 @@ Changed:
 - Image viewer: holding Left or Right goes on image by image and skips none.
 - The marks go off when copying or moving starts, as in Double Commander.
 - The size column shows `<CALC>` and `<WAIT>` while sizes of directories are calculated.
-- CompareNames follows the rules of its latest version, and the renamer for picture sets also adds zeros in names like `set (9).jpg`.
+- CompareNames follows the rules of its latest version, and Nasr also adds zeros in names like `set (9).jpg`.
 - The small buttons `*` `\` `..` `~` `<` above the panels are gone. Ctrl+D, `Ctrl+\`, Backspace and Ctrl+Shift+Home do the same.
-- TeraCopy, SetExifDate, JPEGView, and the folders of UnzipFromList and the renamer for picture sets are not needed any more.
+- TeraCopy, SetExifDate, JPEGView, and the folders of Nasr and UnzipFromList are not needed any more.
 
 ## 0.1.0
 

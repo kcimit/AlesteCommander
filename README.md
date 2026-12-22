@@ -35,9 +35,9 @@ These programs are built in. Their buttons run these commands instead and keep t
 | --- | --- | --- |
 | CompareNames | `cm_CompareNames` | Marks the files of the other panel that have a counterpart among the marked ones, by similar or same name, size or content |
 | UnzipFromList | `cm_UnzipEach` | Extracts each marked zip file into its own directory, overwrites what is there, and then **deletes the zip file for good**. It stays when anything in it was damaged or skipped. |
-| Renamer for picture sets, directory | `cm_RenameSets` | Below the directory at the cursor: `07 Title [Site] Mar 5, 2021` becomes `Title 2021-03-05 [Site]`, images move out of a lone `images` directory and get numbers of the same length |
-| Renamer for picture sets, files | `cm_PadNumbers` | Gives the numbers of the marked JPEG images the same length, also in names like `set (9).jpg` |
-| Helper for downloaded sets | `cm_DownloadedSet` | Makes a directory name of the text that was copied from the page of a set, and moves the marked download (MP4, ZIP) there. The directories above are remembered. |
+| Nasr, directory | `cm_RenameSets` | Below the directory at the cursor: `07 Title [Site] Mar 5, 2021` becomes `Title 2021-03-05 [Site]`, images move out of a lone `images` directory and get numbers of the same length |
+| Nasr, files | `cm_PadNumbers` | Gives the numbers of the marked JPEG images the same length, also in names like `set (9).jpg` |
+| V4k | `cm_DownloadedSet` | Makes a directory name of the text that was copied from the page of a set, and moves the marked download (MP4, ZIP) there. The directories above are remembered. |
 
 All of them except UnzipFromList are taken over into one toolbar button, "Helpers", which lists them.
 

@@ -16,7 +16,7 @@ The public repository `github.com/kcimit/AlesteCommander` (remote `github`) gets
 `src\AlesteCommander\bin`. If it is gone, or for another configuration, copy them again:
 
 ```powershell
-robocopy 'C:\utils\Double Commander\Programs' 'src\AlesteCommander\bin\Release\net10.0-windows\Programs' /E /XD JPEGView TeraCopy SetExifDate UnzipFromList
+robocopy 'C:\utils\Double Commander\Programs' 'src\AlesteCommander\bin\Release\net10.0-windows\Programs' /E /XD JPEGView TeraCopy SetExifDate NASR UnzipFromList
 ```
 
 The user works with the published copy in `C:\utils\AlesteCommander`, which has its own `Programs`. To renew it, the program must be closed:
@@ -28,7 +28,7 @@ dotnet publish src/AlesteCommander -c Release -o C:\utils\AlesteCommander
 Before renewing it, raise `<Version>` in `Directory.Build.props` and write the changes for the user at the top of `CHANGELOG.md` (a test compares
 the two): the last number for corrections, the middle one for anything new. Its commit gets the tag `v` with the version. The user sees the version in the title of the settings window and with `cm_About`; the title of the main window is only the location, as the user wants it on the taskbar.
 
-The import puts CompareNames, SetRenamer and SetHelper into one menu button "Helpers" (`GroupHelpers` in `DoubleCommanderImport.cs`); the other
+The import puts CompareNames, Nasr and V4k into one menu button "Helpers" (`GroupHelpers` in `DoubleCommanderImport.cs`); the other
 programs keep their own buttons. The icons of the built-in helpers come with the program (`src\AlesteCommander\Icons`), and `UseBuiltInTools` in `AppSettings.cs`
 points old settings to them, such as `plugins\lua\Compare by similar names.ico` of Double Commander. `Programs.other-pc` in `bin\Debug` is
 the older copy from the other PC, with the Mp3tag and TeraCopy settings from there.
@@ -37,9 +37,9 @@ the older copy from the other PC, with the Mp3tag and TeraCopy settings from the
 | --- | --- | --- |
 | CompareNames | built in: `cm_CompareNames` | `Core/Search/FileMatcher.cs`, `Dialogs/CompareNamesWindow.cs` |
 | UnzipFromList | built in: `cm_UnzipEach` | `UnzipEachAsync` in `MainWindow.Commands.cs`, `ExtractOperation` |
-| SetRenamer, on a directory | built in: `cm_RenameSets` | `Core/Rename/PictureSets.cs` |
-| SetRenamer, with a file list (`%L`) | built in: `cm_PadNumbers` | `PictureSets.PadNumbers` |
-| SetHelper | built in: `cm_DownloadedSet` | `Core/Rename/DownloadedSet.cs`, `Dialogs/DownloadedSetDialog.cs` |
+| Nasr, on a directory | built in: `cm_RenameSets` | `Core/Rename/PictureSets.cs` |
+| Nasr, with a file list (`%L`) | built in: `cm_PadNumbers` | `PictureSets.PadNumbers` |
+| V4k | built in: `cm_DownloadedSet` | `Core/Rename/DownloadedSet.cs`, `Dialogs/DownloadedSetDialog.cs` |
 | TeraCopy | dropped: the internal copier verifies (`TransferOperation.Verify`, `CopyCheck.cs`) | `DroppedPrograms` in `DoubleCommanderImport.cs` |
 | JPEGView | dropped: the internal viewer replaced it | the same |
 | SetDateFromExif | dropped: PhotoCommand replaced it | |
@@ -53,10 +53,10 @@ Deliberate differences:
 - **CompareNames**: contents are really compared (the tool only compares sizes), and a name that is only an extension (`.gitignore`)
   matches nothing else. Upper and lower case count in some of its rules; that is as in the tool.
 - **UnzipFromList**: a zip whose extraction had errors or skipped entries is kept, all others are **deleted for good** as in the tool.
-- **SetRenamer on a directory**: goes on after errors and lists them; a directory `images` is deleted only when it is empty.
-- **SetRenamer with files**: of names like `set (9).jpg` the closing bracket stays, and in `set-1-2.jpg` only the last number counts. The tool drops
+- **Nasr on a directory**: goes on after errors and lists them; a directory `images` is deleted only when it is empty.
+- **Nasr with files**: of names like `set (9).jpg` the closing bracket stays, and in `set-1-2.jpg` only the last number counts. The tool drops
   the bracket and joins the numbers.
-- **SetHelper**: takes the marked files instead of asking for them, asks before it overwrites, does not touch the clipboard.
+- **V4k**: takes the marked files instead of asking for them, asks before it overwrites, does not touch the clipboard.
 
 ## How the code is written
 
