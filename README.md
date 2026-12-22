@@ -1,0 +1,172 @@
+# Aleste Commander
+
+A dual-panel file manager for Windows with the keys, colors and working style of Double Commander.
+.NET 10, WPF, no third-party packages.
+
+## Build and run
+
+```powershell
+dotnet run --project src/AlesteCommander -c Release
+```
+
+```powershell
+dotnet publish src/AlesteCommander -c Release -o publish
+```
+
+```powershell
+dotnet test
+```
+
+`AlesteCommander.exe [--config directory] [left path] [right path]`
+
+The title of the window, and so the taskbar, shows only the location. The version stands in the title of the settings window, and `cm_About` shows it with the folders in use and what has changed ([CHANGELOG.md](CHANGELOG.md)).
+
+Settings live in the first of these places: the `--config` directory, a `config` directory beside the exe
+(portable), `%APPDATA%\AlesteCommander`. On the first start, colors, font, highlighting, keys, toolbar and
+favorites are taken over from Double Commander, which is only read. It is found when it is installed, and as a portable copy in
+`C:\Double Commander` or one directory deeper, such as `C:\Tools\Double Commander`. Any other place can be entered in the settings.
+
+`%COMMANDER_PATH%` is the folder of `AlesteCommander.exe`, also for programs and scripts started from it. Toolbar buttons
+that came from Double Commander and use it expect their programs there, so copy the `Programs` folder beside the exe.
+
+These programs are built in. Their buttons run these commands instead and keep their hint and icon:
+
+| Program | Command | What it does |
+| --- | --- | --- |
+| CompareNames | `cm_CompareNames` | Marks the files of the other panel that have a counterpart among the marked ones, by similar or same name, size or content |
+| UnzipFromList | `cm_UnzipEach` | Extracts each marked zip file into its own directory, overwrites what is there, and then **deletes the zip file for good**. It stays when anything in it was damaged or skipped. |
+| Renamer for picture sets, directory | `cm_RenameSets` | Below the directory at the cursor: `07 Title [Site] Mar 5, 2021` becomes `Title 2021-03-05 [Site]`, images move out of a lone `images` directory and get numbers of the same length |
+| Renamer for picture sets, files | `cm_PadNumbers` | Gives the numbers of the marked JPEG images the same length, also in names like `set (9).jpg` |
+| Helper for downloaded sets | `cm_DownloadedSet` | Makes a directory name of the text that was copied from the page of a set, and moves the marked download (MP4, ZIP) there. The directories above are remembered. |
+
+All of them except UnzipFromList are taken over into one toolbar button, "Helpers", which lists them.
+
+TeraCopy and JPEGView are not needed: buttons for them are left out when settings are taken over.
+
+## Use
+
+There is no menu. Everything is a command with a name as in Double Commander (`cm_Copy`, `cm_MultiRename` …), reachable by
+
+- its key (F1 lists them all),
+- the toolbar,
+- the command palette, Shift+F12,
+- typing its name into the command line,
+- a script.
+
+| Key | Action | Key | Action |
+| --- | --- | --- | --- |
+| F3 / F4 | View / edit | Alt+F7 | Find files |
+| F5 / F6 | Copy / move | Alt+F5 / Alt+F9 | Pack / extract |
+| F7 / F8 | New directory / delete | Ctrl+M | Multi-rename |
+| F2 | Rename in place | Ctrl+Q | Quick view |
+| F9 | Terminal | Ctrl+B | Flat view |
+| Letters | Quick search | Ctrl+D | Favorite directories |
+| Ctrl+F | Quick filter | Ctrl+O | Output of commands |
+
+All of it can be changed in the settings window (`cm_Options`, the gear on the toolbar).
+
+**Command line.** Up and Down step through the earlier commands, and the arrow at its right end (Alt+F8) lists them. Down behind the last one, Tab and Esc go back to the panel.
+
+**Tabs.** A tab is closed by its ×, by a middle click, a double click or Ctrl+W. A right click also offers to close all others.
+
+**Verify.** With this option in the copy dialog, every copied file is read back from the drive and compared with the original. A copy
+that differs is deleted and reported, and a move deletes the original only afterwards. The settings can turn it on for all copies.
+
+**Overwriting.** An existing file stays until its new version is complete, so for a moment there has to be room for both. Some old files can only be
+written into and are lost when that fails: encrypted ones, those in directories where nothing may be deleted, and from 16 MB on those that are open in a program or have no room beside them.
+You are asked about these first, even after "Overwrite all". Smaller ones that are open or have no room are written into without a question. "Overwrite all" is also not meant for files that the same operation has just put there, such as two search results of
+the same name: these are asked about once more. Files that a zip archive holds already are asked about in the same way as files in a directory.
+
+**Synchronize.** Directories that are links are not entered. What stands in the same place on the other side is marked with "?" and left alone. When a file
+has changed since the comparison, you are asked before it is overwritten, and it is not deleted.
+
+**The button `\\`** opens a page with these entries:
+
+| Entry | Shows | Enter |
+| --- | --- | --- |
+| Linux | the distributions of WSL, when there are any | opens it like a directory |
+| Network | computers: at once those that Windows is connected to or that were opened before, and a moment later those that Windows finds | lists the shares of the computer; Windows asks for a name and password when one is needed |
+| Recycle Bin | what was deleted, with its old path, its size and the time of the deletion | puts it back after a question; F3 views a file, F8 deletes for good |
+| This PC | the drives with their names, and phones or cameras that are connected | opens the drive; a phone or camera opens in the Explorer |
+| Uninstaller | the installed programs, without the apps of the Microsoft Store | starts the program's own uninstaller after a question; F3 shows details |
+
+Other commands for files do not work on these lists and say so. The lists are no directories, so commands typed into the command line do not run there either, except `cd`,
+paths and the `cm_…` commands; the same goes for programs on the toolbar whose parameters need a directory.
+
+**File operations** show their progress below the panels and on the taskbar button: yellow when paused, red when a question waits for an answer.
+
+**Change attributes** (`cm_SetFileProperties`, from the palette or the command line, or on a key or button of your choice): read only, hidden, system and
+archive, and the times of creation, last change and last access, of the marked files, and on request of everything inside the marked directories.
+A box with a dash leaves the attribute as it is.
+
+**Checksums** show later whether files are still unchanged, for example a backup or a download. Both commands have a button on the toolbar, after "Change attributes".
+
+- `cm_CheckSumCalc` calculates them for the marked files, also for all in marked directories, and saves them in one file or in one next to each file: SHA-256, SHA-512,
+  SHA-384, SHA-1, MD5 or CRC-32 (`.sfv`). `sha256sum -c` and the like in Linux read these files as well.
+- `cm_CheckSumVerify` on such a file, also one from another program, lists what has changed, is missing or could not be read. On another file it uses the checksums next to
+  it, or asks for one to compare with, and takes it from the clipboard when there is one. Marked directories are looked through for such files as well. Files without a checksum
+  are listed as not checked, and so are links to directories, which are only looked through when they are marked themselves or when a list names files in them. Files on another computer
+  than the list, also behind a link, are only read after a question. The same is true for links to files on other computers when checksums are calculated or files are packed.
+  Searching for a text, comparing by contents, the quick view, the icons and the comments do not open such links at all.
+
+**Drives locked by BitLocker**: when one is opened, Windows asks for the password in its own window, and the panel then goes on to the drive.
+
+**Searching in the viewer** (F3), in text, hex and formatted files, but not in PDF files: F7, Ctrl+F or the magnifier at the bottom right opens the search bar. F3 and
+Shift+F3 go to the next place and the one before. In the quick view (Ctrl+Q), the magnifier does the same.
+
+**Markdown files** (`.md`) are shown formatted. 1 shows the plain text and 6 the formatted one again, + and - or Ctrl+wheel change the size. Links to
+other files open in the viewer, and Backspace leads back; web addresses open in the browser. Pictures are shown when they are on
+this computer; nothing is loaded from the internet. Files over 300 KB are shown as plain text.
+
+**Word documents** (`.docx`, `.docm`, `.dotx`, `.dotm`) are shown formatted in the same way, on white paper: headings, lists, tables, links, footnotes and pictures, but not
+the exact layout of the pages, and without headers, footers and comments. Of documents with several hundred pages, only the beginning is shown.
+Those with a password have to be opened in Word.
+
+**PDF files** are shown page by page in the viewer and in the quick view. Left and Right go to the previous and the next page, Ctrl+G to any page. F changes
+between the whole page and the whole width, * shows the real size, + and - or Ctrl+wheel change it. Windows draws the pages as pictures, so their
+text can be neither searched nor copied. Those with a password have to be opened in another program.
+
+**Images in the viewer** (F3): Left and Right go to the previous and the next image, and keep going while the key is held down. Home and End go to the
+first and the last one. Del deletes the image that is shown, in the same way as in the panels (Shift+Del the other way), and goes on to the next one.
+Images in archives cannot be deleted there.
+
+**Keys of the viewer**: F1 lists those that work with what is shown. Typing filters the list, and Enter runs the chosen one.
+
+**Mark by mask** (Num+, and Num- to unmark) also lists the search templates, which are saved in the search window (Alt+F7): a double click takes one,
+or choose it and press Enter.
+
+**Compare** (`cm_CompareContents`) shows two marked files, or the files at the cursors of both panels, side by side. The file
+at the cursor is also compared with one of the same name in the other panel. Alt+Up/Down steps
+through the differences, Alt+Left/Right copies one to the other file, Ctrl+Z undoes, Ctrl+S saves, F7 finds and marks the text (F3 goes on,
+Esc stops a long search). Files that are no text are shown as bytes, and can only be looked at. An external program can be set in the settings instead.
+
+**Camera raw files** (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2 …) show the picture that the camera has stored in them. If it is smaller
+than the image of the sensor, zooming to 100 % or more loads all details; this needs Microsoft's free Raw Image Extension.
+
+## Scripts
+
+PowerShell files in the `scripts` directory of the configuration. Each one is a command that can be bound to a key or
+put on the toolbar. The first lines may hold `# name:`, `# description:` and `# icon:`.
+
+```powershell
+# name: Select big files
+$panel = Get-AcPanel
+Select-AcItem ($panel.Items | Where-Object Size -gt 100MB | ForEach-Object Name)
+```
+
+Available: `Get-AcPanel`, `Set-AcPath`, `Select-AcItem`, `Invoke-Ac cm_…`, `Show-AcMessage`, `Confirm-Ac`, `Read-AcInput`.
+A script runs in its own process with the rights of the program. Output appears below the panels.
+
+## Structure
+
+- `src/AlesteCommander.Core`: listing, operations, archives, search, rename, synchronize, settings, script host. No UI.
+- `src/AlesteCommander`: the WPF program. `Commands` maps keys to commands, `MainWindow.Commands.cs` holds all of them,
+  `Controls/FileListView.cs` draws the file list. Settings, search, multi-rename, synchronize and compare follow MVVM:
+  `ViewModels` holds their logic, which knows no window, and `Dialogs` the windows with layout, bindings and keys.
+- `tests/AlesteCommander.Tests`: tests of both, including the real main window outside of the visible desktop.
+  Set `ALESTE_SHOTS` to a directory to get pictures of the windows.
+
+## Not included
+
+Extracting RAR and 7z archives that have a password (ZIP works). Brief and thumbnail views, FTP and other network protocols, typing in the
+compare window, Double Commander plugins, Lua scripts.

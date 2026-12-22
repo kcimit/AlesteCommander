@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <EmbeddedResource Include="Scripting\bootstrap.ps1" LogicalName="bootstrap.ps1" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AlesteCommander.Tests" />
+  </ItemGroup>
+</Project>

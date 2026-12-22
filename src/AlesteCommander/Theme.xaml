@@ -1,0 +1,173 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- Replaced at run time from the settings, see Theme.cs -->
+    <SolidColorBrush x:Key="Ac.Window" Color="#353535" />
+    <SolidColorBrush x:Key="Ac.WindowText" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Ac.Header" Color="#3E3E3E" />
+    <SolidColorBrush x:Key="Ac.Tab" Color="#5D5D5D" />
+    <SolidColorBrush x:Key="Ac.ActivePath" Color="#2982DB" />
+    <SolidColorBrush x:Key="Ac.ActivePathText" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="Ac.ListBack" Color="#000000" />
+    <SolidColorBrush x:Key="Ac.Foreground" Color="#00FF00" />
+
+    <SolidColorBrush x:Key="Ac.Hover" Color="#22FFFFFF" />
+    <SolidColorBrush x:Key="Ac.Press" Color="#38FFFFFF" />
+    <SolidColorBrush x:Key="Ac.Line" Color="#555555" />
+    <SolidColorBrush x:Key="Ac.Field" Color="#2A2A2A" />
+    <SolidColorBrush x:Key="Ac.Dim" Color="#B4B4B4" />
+    <SolidColorBrush x:Key="Ac.Link" Color="#6CB4FF" />
+    <FontFamily x:Key="Ac.Icons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+    <!-- Flat buttons of the toolbar, drive bar and panel header -->
+    <Style x:Key="Ac.FlatButton" TargetType="ButtonBase">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Foreground" Value="{DynamicResource Ac.WindowText}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Padding" Value="6,2" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ButtonBase">
+                    <Border x:Name="Root" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Root" Property="Background" Value="{StaticResource Ac.Hover}" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="Root" Property="Background" Value="{StaticResource Ac.Press}" />
+                        </Trigger>
+                        <Trigger Property="ToggleButton.IsChecked" Value="True">
+                            <Setter TargetName="Root" Property="Background" Value="{StaticResource Ac.Press}" />
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Root" Property="Opacity" Value="0.4" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Compact text field for the command line, path and filter -->
+    <Style x:Key="Ac.LineEdit" TargetType="TextBox">
+        <Setter Property="Background" Value="{StaticResource Ac.Field}" />
+        <Setter Property="Foreground" Value="{DynamicResource Ac.WindowText}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource Ac.WindowText}" />
+        <Setter Property="SelectionBrush" Value="{DynamicResource Ac.ActivePath}" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Padding" Value="4,0" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TextBox">
+                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3">
+                        <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Slim scroll bar beside the custom drawn lists -->
+    <Style x:Key="Ac.ScrollThumb" TargetType="Thumb">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Thumb">
+                    <Grid Background="Transparent">
+                        <Border x:Name="Bar" Background="#8C8C8C" CornerRadius="2" Margin="4,0" />
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Bar" Property="Margin" Value="2,0" />
+                            <Setter TargetName="Bar" Property="Background" Value="#B0B0B0" />
+                            <Setter TargetName="Bar" Property="CornerRadius" Value="4" />
+                        </Trigger>
+                        <Trigger Property="IsDragging" Value="True">
+                            <Setter TargetName="Bar" Property="Margin" Value="2,0" />
+                            <Setter TargetName="Bar" Property="Background" Value="#D0D0D0" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="Ac.ScrollBar" TargetType="ScrollBar">
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Width" Value="12" />
+        <Setter Property="MinWidth" Value="12" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                    <Grid Background="#151515">
+                        <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" />
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Style="{StaticResource Ac.ScrollThumb}" MinHeight="28" />
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" />
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="Ac.PickerItem" TargetType="ListBoxItem">
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Foreground" Value="{DynamicResource Ac.WindowText}" />
+        <Setter Property="Focusable" Value="False" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                    <Border x:Name="Root" Background="Transparent" CornerRadius="4" Padding="8,4" Margin="2,0">
+                        <ContentPresenter />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Root" Property="Background" Value="{StaticResource Ac.Hover}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Root" Property="Background" Value="{DynamicResource Ac.ActivePath}" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- The same look for lists that take the keyboard focus themselves -->
+    <Style x:Key="Ac.ListItem" TargetType="ListBoxItem" BasedOn="{StaticResource Ac.PickerItem}">
+        <Setter Property="Focusable" Value="True" />
+        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    </Style>
+
+    <!-- Dense rows for the lists of search, rename and sync -->
+    <Style x:Key="Ac.DenseItem" TargetType="ListViewItem">
+        <Setter Property="Foreground" Value="{DynamicResource Ac.WindowText}" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListViewItem">
+                    <Border x:Name="Root" Background="Transparent" Padding="0,2">
+                        <GridViewRowPresenter VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Root" Property="Background" Value="{StaticResource Ac.Hover}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Root" Property="Background" Value="#4A6C8F" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>
