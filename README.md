@@ -39,6 +39,7 @@ Settings live in the first of these places: the `--config` directory, a `config`
 (portable), `%APPDATA%\AlesteCommander`. On the first start, colors, font, highlighting, keys, toolbar and
 favorites are taken over from Double Commander, which is only read. It is found when it is installed, and as a portable copy in
 `C:\Double Commander` or one directory deeper, such as `C:\Tools\Double Commander`. Any other place can be entered in the settings.
+Without Double Commander, it starts with its own defaults, which have the same keys and colors. Nothing else has to be set up.
 
 `%COMMANDER_PATH%` is the folder of `AlesteCommander.exe`, also for programs and scripts started from it. When buttons
 from Double Commander start programs in its folder through this variable, copy these programs to the same place below the new one.
