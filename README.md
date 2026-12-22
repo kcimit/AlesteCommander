@@ -3,6 +3,19 @@
 A dual-panel file manager for Windows with the keys, colors and working style of Double Commander.
 .NET 10, WPF, no third-party packages.
 
+## Why another commander?
+
+I used Double Commander for years and like how it works, but it was too slow for me. So I wrote my own, for my own daily use:
+
+- **Fast first.** The window doesn't wait for slow disks or network drives: directories, icons and drive names load in the background.
+- **My own tools inside.** Over the years I had collected small helper programs. Now they are commands of the file manager itself.
+  More importantly, I can build in whatever I need in the future.
+- **Windows only.** No Linux, no macOS, no DOS. It can use what Windows offers directly, without compromises for other systems.
+- **Portable.** It runs from its own folder without an installer, and can keep its settings there too. Only .NET 10 has to be on the PC.
+
+It keeps the keys, colors and working style of Double Commander, and takes over its settings on the first start. It is made for the way
+I work, so features I don't need are missing. If it suits you too, you are welcome to use it.
+
 ## Build and run
 
 ```powershell
