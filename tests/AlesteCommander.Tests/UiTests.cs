@@ -1,9 +1,11 @@
 using System.IO;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -214,6 +216,105 @@ public sealed class UiTests(UiThread ui)
         await Ui.Until(() => test.RightNames.Contains("Name [TheSite] Other Title") && test.LeftNames.Length == 0, "the files to move");
         Assert.Equal(["4k.mp4", "images.zip"], Directory.GetFiles(test.Temp[@"right\Name [TheSite] Other Title"]).Select(Path.GetFileName));
     });
+
+    /// <summary>What F5 would copy, and where to.</summary>
+    private static async Task<string> CopyAsync(TestWindow test)
+    {
+        await test.Press("F5");
+        var dialog = await Ui.Window<CopyDialog>();
+        string said = Ui.All<TextBlock>(dialog).First(t => t.Text.StartsWith("Copy \"", StringComparison.Ordinal)).Text + " " + Path.GetFileName(Path.GetDirectoryName(Ui.All<TextBox>(dialog).First().Text));
+        await Ui.Click(dialog, "Cancel");
+        await Ui.Until(() => !dialog.IsLoaded, "the dialog to close");
+        return said;
+    }
+
+    private static void TwoFiles(TempDirectory temp) { temp.File(@"left\a.txt"); temp.File(@"right\b.txt"); }
+    private const string FromTheLeft = "Copy \"a.txt\" to: right", FromTheRight = "Copy \"b.txt\" to: left";
+
+    [Fact]
+    public Task Files_are_copied_from_the_panel_that_was_clicked_last() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync(TwoFiles);
+        MainWindow main = test.Main;
+        main.Left_.SelectName("a.txt");
+        main.Right_.SelectName("b.txt");
+        await test.Press("Ctrl+Shift+F8"); // the tree of the left panel
+        var wrong = new List<string>();
+        foreach (FrameworkElement part in new FrameworkElement[] { main.Left_.Header, main.Left_.Bar, main.Left_.Tree, main.Left_.SpaceRow, main.Left_.Status, main.Left_.SearchRow })
+        {
+            main.SetActive(main.Right_);
+            main.Right_.FocusList();
+            part.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+            if (await CopyAsync(test) != FromTheLeft || main.Right_.IsKeyboardFocusWithin) wrong.Add(part.Name);
+        }
+        Assert.Equal("", string.Join(" ", wrong));
+
+        // A quick view covers the other panel, and a click into it changes nothing.
+        await test.Press("Ctrl+Q");
+        ((UIElement)main.Right_.PreviewHost.Child).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseDownEvent });
+        Assert.Same(main.Left_, main.Active);
+        Assert.NotNull(main.Right_.PreviewHost.Child);
+    });
+
+    [Fact]
+    public Task Tab_changes_the_panel_only_once_while_it_is_held_down() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync(TwoFiles);
+        MainWindow main = test.Main;
+        main.Left_.SelectName("a.txt");
+        main.Right_.SelectName("b.txt");
+        main.Activate();
+        main.SetActive(main.Right_);
+        main.Right_.FocusList();
+        Assert.Same(main.Right_.List, Keyboard.FocusedElement);
+
+        Ui.Key(main.Right_.List, Key.Tab);
+        Assert.Same(main.Left_, main.Active);
+        Ui.Key(main.Left_.List, Key.Tab, repeated: true);
+        Assert.Equal(FromTheLeft, await CopyAsync(test));
+
+        // Of a key that went down in another program, such as Tab of Alt+Tab, only the message of Windows tells that it is held.
+        main.Left_.FocusList();
+        void Post(int message, long flags) => PostMessageW(new WindowInteropHelper(main).Handle, message, (nint)0x09, (nint)(0x000F0001 | flags));
+        Post(0x100, 1L << 30);
+        Post(0x101, 3L << 30);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Assert.Same(main.Left_, main.Active);
+        Post(0x100, 0);
+        Post(0x101, 3L << 30);
+        await Ui.Until(() => main.Active == main.Right_, "the other panel");
+        Assert.Equal(FromTheRight, await CopyAsync(test));
+    });
+
+    [Fact]
+    public Task Only_the_active_panel_fills_the_row_of_the_cursor() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync(TwoFiles);
+        MainWindow main = test.Main;
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Assert.Equal(("#808080", "#808080"), Colors(main.Left_.List));
+        Assert.Equal(("#808080", "#000000"), Colors(main.Right_.List));
+
+        // The top edge and the middle of the first row, where no attributes are shown.
+        (string Edge, string Middle) Colors(FileListView list)
+        {
+            double scale = VisualTreeHelper.GetDpi(main).PixelsPerDip;
+            var bitmap = new RenderTargetBitmap((int)(main.ActualWidth * scale), (int)(main.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
+            bitmap.Render(main);
+            string At(double y)
+            {
+                Point point = list.TranslatePoint(new Point(list.ActualWidth - 8, y), main);
+                byte[] pixel = new byte[4];
+                bitmap.CopyPixels(new Int32Rect((int)(point.X * scale), (int)(point.Y * scale), 1, 1), pixel, 4, 0);
+                return $"#{pixel[2]:X2}{pixel[1]:X2}{pixel[0]:X2}";
+            }
+            Assert.Equal(0, list.Cursor);
+            return (At(0.5 / scale), At(Theme.Current.RowHeight / 2));
+        }
+    });
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessageW(nint window, int message, nint w, nint l);
 
     [Fact]
     public Task Cursor_marks_and_navigation() => ui.Run(async () =>

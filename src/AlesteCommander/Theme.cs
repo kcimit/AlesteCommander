@@ -58,7 +58,7 @@ public sealed class Theme
         Mark = Brush(c.Mark, Colors.Red);
         Cursor = Brush(c.Cursor, Colors.Gray);
         CursorText = Brush(c.CursorText, Colors.White);
-        InactiveCursor = Brush(c.InactiveCursor, Color.FromRgb(60, 60, 60));
+        InactiveCursor = Brush(c.InactiveCursor, Color.FromRgb(128, 128, 128));
         Header = Brush(c.Header, Color.FromRgb(62, 62, 62));
         WindowText = Brush(c.WindowText, Colors.White);
         GaugeBack = Brush(c.GaugeBack, Colors.White);

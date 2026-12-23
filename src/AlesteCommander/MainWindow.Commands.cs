@@ -758,7 +758,9 @@ public partial class MainWindow : IScriptBridge
         }
         int selected = PathUtil.IsUnc(panel.Tab.Path) ? drives.Count : Math.Max(0, drives.FindIndex(d => PathUtil.Root((string)d.Value!) == PathUtil.Root(panel.Tab.Path)));
         drives.Add(new PickerItem(PathUtil.NetworkRoot, "Network, recycle bin, this PC, uninstaller", "", PathUtil.NetworkRoot));
-        if (PickerDialog.Pick(this, "Drives", drives, 520, selected)?.Value is string root) panel.OpenDrive(root);
+        object? chosen = PickerDialog.Pick(this, "Drives", drives, 520, selected)?.Value;
+        SetActive(panel); // Tab may have been pressed before the list was there
+        if (chosen is string root) panel.OpenDrive(root);
         panel.FocusList();
     }
 

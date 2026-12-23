@@ -241,7 +241,14 @@ public sealed class FileListView : FrameworkElement
         double height = theme.RowHeight;
         var bounds = new Rect(0, 0, ActualWidth, height);
         dc.DrawRectangle((index & 1) == 0 ? theme.Background : theme.Background2, null, bounds);
-        if (state.Cursor) dc.DrawRectangle(state.Active ? theme.Cursor : theme.InactiveCursor, null, bounds);
+        if (state is { Cursor: true, Active: true }) dc.DrawRectangle(theme.Cursor, null, bounds);
+        else if (state.Cursor)
+        {
+            // Only a frame, so that nobody takes this panel for the active one, from which F5 copies.
+            double line = Math.Max(1, Math.Round(dpi)) / dpi;
+            foreach (Rect side in new[] { new Rect(0, 0, bounds.Width, line), new Rect(0, height - line, bounds.Width, line), new Rect(0, 0, line, height), new Rect(Math.Max(0, bounds.Width - line), 0, line, height) })
+                dc.DrawRectangle(theme.InactiveCursor, null, side);
+        }
         if (state.Flash > 0)
         {
             dc.PushOpacity(state.Flash / 13.0 * 0.45);

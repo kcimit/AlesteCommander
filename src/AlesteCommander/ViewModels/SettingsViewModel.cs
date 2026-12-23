@@ -101,7 +101,7 @@ public sealed class SettingsViewModel : ObservableObject
         [
             new HeadingField("File list"),
             Color("Text", nameof(colors.Foreground)), Color("Background", nameof(colors.Background)), Color("Background of every second row", nameof(colors.Background2)), Color("Marked files", nameof(colors.Mark)),
-            Color("Cursor", nameof(colors.Cursor)), Color("Text under the cursor", nameof(colors.CursorText)), Color("Cursor in the inactive panel", nameof(colors.InactiveCursor)),
+            Color("Cursor", nameof(colors.Cursor)), Color("Text under the cursor", nameof(colors.CursorText)), Color("Frame of the cursor in the inactive panel", nameof(colors.InactiveCursor)),
             new HeadingField("Window"),
             Color("Background", nameof(colors.Window)), Color("Text", nameof(colors.WindowText)), Color("Column titles", nameof(colors.Header)), Color("Active tab", nameof(colors.Tab)),
             Color("Active path", nameof(colors.ActivePath)), Color("Text of the active path", nameof(colors.ActivePathText)),

@@ -337,6 +337,18 @@ public class ToolTests
         Assert.DoesNotContain(store.LoadSettings().Toolbar, b => b.Target.StartsWith("cm_CheckSum", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(2, "#3c3c3c", "#808080")]
+    [InlineData(2, "#112233", "#112233")] // was chosen by the user
+    [InlineData(3, "#3C3C3C", "#3C3C3C")] // the same, since then
+    public void Old_standard_color_of_the_inactive_cursor_is_replaced_once(int version, string before, string after)
+    {
+        using var temp = new TempDirectory();
+        var store = new SettingsStore(temp.Path);
+        store.Save(new AppSettings { Version = version, Colors = new ColorSettings { InactiveCursor = before } });
+        Assert.Equal((after, AppSettings.CurrentVersion), (store.LoadSettings().Colors.InactiveCursor, store.LoadSettings().Version));
+    }
+
     [Fact]
     public void Buttons_for_tools_that_are_built_in_run_the_command()
     {
@@ -508,7 +520,7 @@ public class ToolTests
         AppSettings settings = AppSettings.CreateDefault();
         DoubleCommanderImport.Apply(settings, new DoubleCommanderImport.Source(@"c:\dc", temp.Path), name => name is "cm_Copy" or "cm_Refresh" or "cm_ActivateTabByIndex");
 
-        Assert.Equal(("#00FF00", "#141414", "#808080", "#3C3C3C"), (settings.Colors.Foreground, settings.Colors.Background2, settings.Colors.Cursor, settings.Colors.InactiveCursor));
+        Assert.Equal(("#00FF00", "#141414", "#808080", "#808080"), (settings.Colors.Foreground, settings.Colors.Background2, settings.Colors.Cursor, settings.Colors.InactiveCursor));
         Assert.Equal(("Segoe UI", "SemiBold", 20.0), (settings.FontFamily, settings.FontWeight, settings.FontSize));
         Assert.Equal((false, "dd.MM.yyyy HH:mm"), (settings.Behavior.LynxNavigation, settings.Behavior.DateFormat));
         Assert.Equal(["F5", "Alt+1", "Shift+F12"], settings.Hotkeys.Select(h => h.Keys)); // the palette replaces the menu

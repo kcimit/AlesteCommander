@@ -1,5 +1,13 @@
 # Changes in Aleste Commander
 
+## 0.10.1 (2026-12-23)
+
+- Copying and moving always start from the panel that was used last. Before, they could go in the wrong direction: Tab led to the other panel and back again when it was held down a little too long,
+  and a click on the column titles, the scroll bar, the directory tree, the free space, the search field or the status line did not make that panel the active one. Turning the mouse wheel still does not.
+- In the panel that is not active, the current file has only a thin frame instead of a filled bar. Its color can be changed in the settings.
+- The program has a new icon that is easier to find on the taskbar, and extracting each zip file into its own directory has a new one, too.
+- The directories for downloaded sets are listed in the settings as "Video and images" and "Video or images".
+
 ## 0.10.0 (2026-12-22)
 
 - Command line: Up and Down step through the earlier commands, and an arrow at its right end lists them, as Alt+F8 and Ctrl+Down do. Tab, Esc on an empty line, or Down behind the newest command go back to the panel.

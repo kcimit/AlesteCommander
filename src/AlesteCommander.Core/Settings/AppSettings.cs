@@ -18,7 +18,7 @@ public sealed class ColorSettings
     public string Mark { get; set; } = "#FF0000";
     public string Cursor { get; set; } = "#808080";
     public string CursorText { get; set; } = "#EDF2F4";
-    public string InactiveCursor { get; set; } = "#3C3C3C";
+    public string InactiveCursor { get; set; } = "#808080";
     public string Window { get; set; } = "#353535";
     public string Header { get; set; } = "#3E3E3E";
     public string Tab { get; set; } = "#5D5D5D";
@@ -151,7 +151,7 @@ public sealed class ToolSettings
 
 public sealed class AppSettings
 {
-    public const int CurrentVersion = 2;
+    public const int CurrentVersion = 3;
 
     public int Version { get; set; } = CurrentVersion;
     public string FontFamily { get; set; } = "Segoe UI";
@@ -328,6 +328,8 @@ public sealed class SettingsStore(string directory)
         AppSettings settings = Load<AppSettings>(SettingsFile) ?? AppSettings.CreateDefault();
         AppSettings.UseBuiltInTools(settings.Toolbar);
         settings.Tools.TakeOverOldNames();
+        // The cursor of the inactive panel was a dark bar once. As a frame it would hardly be seen in that color.
+        if (settings.Version < 3 && settings.Colors.InactiveCursor.Equals("#3C3C3C", StringComparison.OrdinalIgnoreCase)) settings.Colors.InactiveCursor = new ColorSettings().InactiveCursor;
         settings.AddNewButtons();
         _known = JsonSerializer.Serialize(settings, Json);
         return settings;

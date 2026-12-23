@@ -159,6 +159,7 @@ public partial class MainWindow : Window, IAppHost
         Active = panel;
         panel.IsActive = true;
         panel.Other.IsActive = false;
+        if (panel.Other.IsKeyboardFocusWithin) panel.FocusList();
         UpdatePrompt();
     }
 
@@ -454,6 +455,8 @@ public partial class MainWindow : Window, IAppHost
         if (KeyChord.From(key, modifiers) is { } chord && !(inText && chord.BelongsToTextField) && ProcessChord(chord)) { e.Handled = true; return; }
         if (key == Key.Escape && ConsoleText.IsKeyboardFocused) { ToggleConsole(false); e.Handled = true; return; }
         if (inText || Keyboard.FocusedElement is not FileListView) return;
+        // Held down a little too long, it would lead back to the panel it came from, and F5 would copy in the wrong direction.
+        if (key == Key.Tab && IsHeld(e)) { e.Handled = true; return; }
         // Ctrl+Alt+letter produces no text. With the right Alt key it is AltGr, which does.
         if (modifiers == (ModifierKeys.Control | ModifierKeys.Alt) && !Keyboard.IsKeyDown(Key.RightAlt) && KeyChord.From(key, 0) is { Key: { Length: 1 } letter })
         {
@@ -462,6 +465,9 @@ public partial class MainWindow : Window, IAppHost
         }
         else if (HandleListKey(key, modifiers)) e.Handled = true;
     }
+
+    /// <summary>Whether a key was down before. When it went down in another program, such as Tab of Alt+Tab, WPF takes it for a new one, but the message of Windows knows.</summary>
+    private static bool IsHeld(KeyEventArgs e) => e.IsRepeat || ((long)ComponentDispatcher.CurrentKeyboardMessage.lParam >> 30 & 1) != 0;
 
     /// <summary>Runs the command bound to the keys. Also the entry point for tests.</summary>
     public bool ProcessChord(KeyChord chord)
@@ -935,7 +941,7 @@ public partial class MainWindow : Window, IAppHost
         if (target is null && Path.IsPathFullyQualified(expanded) && (PathUtil.IsRemote(expanded) ? await Task.Run(() => Directory.Exists(expanded)) : Directory.Exists(expanded))) target = expanded;
         if (target is not null)
         {
-            panel.FocusList();
+            Active.FocusList(); // it may be another one since the question whether the directory exists
             if (directory is null && target == "..") _ = RunCommandAsync("cm_ChangeDirToParent");
             else _ = panel.NavigateAsync(PathUtil.Full(target, directory ?? panel.Tab.Path));
             return;

@@ -43,6 +43,8 @@ public partial class FilePanel : UserControl
         _aging = new DispatcherTimer(TimeSpan.FromMinutes(1), DispatcherPriority.Background, (_, _) => Recolor(), Dispatcher);
 
         List.Pressed += () => { CommitRename(); Activate(); };
+        // The panel that was touched last is the one that F5 copies from. A click into a quick view does not count, because that belongs to the other panel.
+        foreach (UIElement part in new UIElement[] { SpaceRow, Header, Bar, Tree, SearchRow, Status }) part.PreviewMouseDown += (_, _) => Activate();
         List.CursorMoved += OnCursorMoved;
         List.SelectionChanged += UpdateStatus;
         List.Activated += item => ItemActivated?.Invoke(item);

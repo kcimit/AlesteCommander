@@ -84,6 +84,8 @@ Deliberate differences:
   (`Native/Metafile.cs`). A file can be made up: everything that goes deeper has a limit (`MaxDepth`), and so has what is unpacked.
 - WPF ends the program with a message to itself, and that got lost once (December 2026, cause unknown): the process stayed without a window and locked its files.
   `App.EndWith` therefore ends it 5 seconds after the main window was closed and writes that into `errors.log`. So everything has to be saved before the window closes.
+- F5 copies from the active panel, so that must be the one the user touched last: every new part of `FilePanel` that can be clicked calls `Activate`, and `SetActive` takes the focus along.
+  Tab counts only once while it is held down (`IsHeld`).
 - Keys of the viewer: whoever adds one in `ViewerWindow.HandleKey` or `ViewerControl.HandleKey` adds it to `Dialogs/ViewerKeys.cs` as well, which F1 shows
   there and in the main window.
 - Comments in `descript.ion`: `\n` and `\\` have a meaning only in lines that end with the bytes 04 C2, the mark of Total Commander. Versions up to 0.5.1 wrote
