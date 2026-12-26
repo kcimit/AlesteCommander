@@ -209,7 +209,7 @@ public static class Ui
 
     public static Task Click(Window window, string text)
     {
-        Button button = All<Button>(window).FirstOrDefault(b => b.Content is string s && s.StartsWith(text, StringComparison.Ordinal))
+        Button button = All<Button>(window).Where(b => b.Content is string s && s.StartsWith(text, StringComparison.Ordinal)).MinBy(b => ((string)b.Content).Length) // "Skip" before "Skip all"
             ?? throw new InvalidOperationException($"No button \"{text}\" in \"{window.Title}\": {string.Join(", ", All<Button>(window).Select(b => b.Content))}");
         Assert.True(button.IsEnabled, $"\"{text}\" is disabled");
         // Like a real click: raises the event and runs the command.

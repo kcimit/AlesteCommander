@@ -42,6 +42,57 @@ public class OperationTests
     private static TransferOperation Verified(FakePrompts prompts, bool move, string source, string target, Action<string>? copied = null) =>
         new([new TransferItem(source, target)], move) { Prompts = prompts, Verify = true, Copied = copied };
 
+    [Theory]
+    [InlineData("a.txt", 1, "a.txt")]
+    [InlineData("no ending. Then more", 1, "no ending. Then more")]
+    [InlineData("*.mp3", 1, "жжж.mp3")]
+    [InlineData("*.mp3", 12, "жжж (12).mp3")]
+    [InlineData("*. More of it", 1, "жжж")]
+    [InlineData(".*", 1, "жжж")]
+    public void Long_names_keep_their_endings(string name, int number, string expected)
+    {
+        string shorter = LongNames.Shorten(name.Replace("*", new string('ж', 200)), number);
+        Assert.InRange(LongNames.Bytes(shorter), 1, 255);
+        if (!name.Contains('*')) { Assert.Equal(expected, shorter); return; }
+        Assert.InRange(LongNames.Bytes(shorter), 254, 255); // no more is cut than needed
+        Assert.EndsWith(expected, shorter);
+    }
+
+    [Fact]
+    public void Long_names_are_not_cut_in_the_middle_of_a_letter()
+    {
+        const string family = "\U0001F468\u200D\U0001F469\u200D\U0001F467"; // one letter on the screen, 18 bytes
+        string shorter = LongNames.Shorten(string.Concat(Enumerable.Repeat(family, 20)) + ".jpg");
+        Assert.Equal(string.Concat(Enumerable.Repeat(family, 13)) + ".jpg", shorter);
+        Assert.Equal("dots.mp3", LongNames.Shorten("dots" + new string('.', 300) + ".mp3"));
+    }
+
+    [Fact]
+    public void Errors_tell_that_a_name_is_too_long()
+    {
+        using var temp = new TempDirectory();
+        temp.File("a.txt", "a");
+        temp.File("b.txt", "b");
+        string name = new('n', 300);
+        foreach (bool move in new[] { false, true })
+        {
+            var prompts = new FakePrompts { ErrorAnswer = ErrorChoice.Skip };
+            TransferOperation operation = Transfer(prompts, move, (temp["a.txt"], temp[$@"to{move}\{name}"]), (temp["b.txt"], temp[$@"to{move}\b.txt"]));
+            operation.Run();
+            Assert.Contains("The name is too long: it has 300 characters, and 255 are possible.", Assert.Single(prompts.Errors));
+            Assert.Equal((OperationState.Completed, 1, true, "b"), (operation.State, operation.Skipped, File.Exists(temp["a.txt"]), File.ReadAllText(temp[$@"to{move}\b.txt"])));
+        }
+
+        // Windows would allow this one. Whether the drive does is not known, so the message of Windows stays.
+        string bytes = $@"X:\d\{new string('ж', 130)}";
+        Assert.Contains("The name may be too long: it has 260 bytes", LongNames.Explain("Wrong name.", 123, bytes));
+        Assert.StartsWith("Wrong name.", LongNames.Explain("Wrong name.", 123, bytes));
+        string told = LongNames.Explain("Wrong name.", 123, bytes);
+        Assert.Equal(told, LongNames.Explain(told, 123, bytes));
+        Assert.Equal("Denied.", LongNames.Explain("Denied.", 5, bytes));
+        Assert.Equal("Wrong name.", LongNames.Explain("Wrong name.", 123, @"X:\d\a?"));
+    }
+
     [Fact]
     public void Verified_copies_are_the_same()
     {
@@ -137,6 +188,28 @@ public class OperationTests
         Run.Ok(Transfer(prompts, false, (temp["src"], temp["dst"])));
         Assert.Equal(("new", "old"), (File.ReadAllText(temp[@"dst\1.txt"]), File.ReadAllText(temp[@"dst\2.txt"])));
         Assert.Equal(1, prompts.Conflicts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Overwrite_other_size_leaves_files_of_the_same_size(bool move)
+    {
+        using var temp = new TempDirectory();
+        foreach (string name in new[] { "same.txt", "longer.txt", "shorter.txt" }) temp.File(@"src\" + name, "new");
+        temp.File(@"dst\same.txt", "old"); temp.File(@"dst\longer.txt", "older"); temp.File(@"dst\shorter.txt", "o");
+        foreach (string file in Directory.GetFiles(temp["dst"])) File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(1)); // dates do not matter
+        var prompts = new FakePrompts { ConflictAnswer = ConflictChoice.OverwriteOtherSize };
+        Run.Ok(Transfer(prompts, move, (temp["src"], temp["dst"])));
+        Assert.Equal(("old", "new", "new"), (File.ReadAllText(temp[@"dst\same.txt"]), File.ReadAllText(temp[@"dst\longer.txt"]), File.ReadAllText(temp[@"dst\shorter.txt"])));
+        Assert.Equal(1, prompts.Conflicts);
+        Assert.Equal(move ? ["same.txt"] : ["longer.txt", "same.txt", "shorter.txt"], Directory.GetFiles(temp["src"]).Select(f => Path.GetFileName(f)!).Order());
+
+        // Not meant for what the same operation has just put there, whatever its size.
+        TransferItem[] items = [new(temp.File(@"a\x.txt", "first"), temp[@"to\x.txt"]), new(temp.File(@"b\x.txt", "2"), temp[@"to\x.txt"])];
+        prompts = new FakePrompts { ConflictAnswer = ConflictChoice.Skip };
+        Run.Ok(new TransferOperation(items, move) { Prompts = prompts, Policy = ConflictChoice.OverwriteOtherSize });
+        Assert.Equal(("first", 1), (File.ReadAllText(temp[@"to\x.txt"]), prompts.Conflicts));
     }
 
     /// <summary>"Overwrite all" is meant for what was there before, not for what the same operation has just put there.</summary>

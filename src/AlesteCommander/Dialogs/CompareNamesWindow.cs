@@ -17,6 +17,7 @@ public sealed class CompareNamesWindow : ToolWindow
     [
         (MatchMode.Loose, "Loose", "The name without extensions, or its part before the last _ or -, occurs in the name of a marked file"),
         (MatchMode.Exact, "Exact", "The same name"),
+        (MatchMode.ExactBase, "Exact except extension", "The same name, whatever stands behind the last dot: IMG_1.jpg and IMG_1.cr3"),
         (MatchMode.Size, "By size", "The same size, whatever the name"),
         (MatchMode.Content, "By content", "The same content, whatever the name"),
     ];

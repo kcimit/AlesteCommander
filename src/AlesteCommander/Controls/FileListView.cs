@@ -74,6 +74,9 @@ public sealed class FileListView : FrameworkElement
     public event Action<FileItem>? Activated;
     public event Action? SelectionChanged;
     public event Action<Point>? ContextRequested;
+
+    /// <summary>How visible a drive is that is not available.</summary>
+    internal const double Away = 0.35;
     public event Action? DragRequested;
     /// <summary>Any mouse press, also on empty space, for activating the panel.</summary>
     public event Action? Pressed;
@@ -265,9 +268,10 @@ public sealed class FileListView : FrameworkElement
         double icon = theme.IconSize;
         if (state.Icon is ImageSource image)
         {
-            if (item.IsHidden) dc.PushOpacity(0.55);
+            bool isFaded = item.IsHidden || item.IsAway;
+            if (isFaded) dc.PushOpacity(item.IsAway ? Away : 0.55);
             dc.DrawImage(image, new Rect(3, Math.Round((height - icon) / 2 * dpi) / dpi, icon, icon));
-            if (item.IsHidden) dc.Pop();
+            if (isFaded) dc.Pop();
         }
         double textStart = icon + 7;
         const double gap = 6;

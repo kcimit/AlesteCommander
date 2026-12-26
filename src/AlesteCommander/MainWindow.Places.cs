@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using AlesteCommander.Commands;
+using AlesteCommander.Core.Devices;
 using AlesteCommander.Core.Files;
 using AlesteCommander.Core.Operations;
 using AlesteCommander.Dialogs;
@@ -16,8 +17,11 @@ public partial class MainWindow
     private static readonly HashSet<string> ForFiles = ["cm_CalculateSpace", "cm_CountDirContent", "cm_OpenArchive", "cm_FlatView", "cm_FlatViewSel"];
     private static readonly HashSet<string> ForDirectories = ["cm_OpenDirInNewTab", "cm_TransferLeft", "cm_TransferRight"];
 
+    /// <summary>These know how to get at the files of a phone or camera.</summary>
+    private static readonly HashSet<string> ForDevices = ["cm_View", "cm_Copy", "cm_Rename", "cm_MakeDir", "cm_Delete", "cm_CalculateSpace", "cm_CountDirContent"];
+
     /// <summary>These can also do something with a whole drive.</summary>
-    private static readonly HashSet<string> ForDrives = ["cm_View", "cm_CalculateSpace", "cm_FileProperties", "cm_ShellExecute"];
+    private static readonly HashSet<string> ForDrives = ["cm_ContextMenu", "cm_View", "cm_CalculateSpace", "cm_FileProperties", "cm_ShellExecute"];
 
     /// <summary>
     /// In the bin a file has the name "$R1A2B3C.txt", and when anything but Windows or this window moves or renames it, its old path is lost.
@@ -26,6 +30,12 @@ public partial class MainWindow
     private bool MayRun(Command command)
     {
         bool forFiles = command.Category == "Files" || ForFiles.Contains(command.Name);
+        if (Active.Tab.Listing?.Kind == LocationKind.Device)
+        {
+            if (!forFiles || ForDevices.Contains(command.Name)) return true;
+            ShowError($"\"{command.Title}\" does not work on phones and cameras. Copy the files to a drive first.");
+            return false;
+        }
         if (Active.HasFiles ? !forFiles || !Places.IsPlace(Active.Tab.Path) : command.Name is "cm_View" or "cm_Delete" || !(forFiles || ForDirectories.Contains(command.Name))) return true;
         if (Active.HasFiles && ForDrives.Contains(command.Name) && Active.SelectedOrCurrent() is { Count: > 0 } drives && drives.All(d => PathUtil.IsRoot(d.FullPath) && !PathUtil.IsUnc(d.FullPath))) return true;
         ShowError($"\"{command.Title}\" does not work here. " + Active.Tab.Listing?.Kind switch
@@ -82,6 +92,18 @@ public partial class MainWindow
     {
         if (Active.Current?.Program is { } program) MessageDialog.Show(this, program.Name, program.Details, ["OK"]);
     }
+
+    private async Task PairPhoneAsync()
+    {
+        List<LinkPhone> phones = PairPhoneDialog.Show(this, Settings.Phones);
+        if (phones.SequenceEqual(Settings.Phones)) return;
+        LinkPhones.All = Settings.Phones = phones;
+        SaveSettings();
+        await Active.NavigateAsync(Places.ThisPc);
+    }
+
+    /// <summary>Comes from the thread that has looked for the phone.</summary>
+    private void OnPhoneMoved() => Dispatcher.BeginInvoke(SaveSettings);
 
     private Task RefreshAllAsync(LocationKind kind) =>
         IsLoaded ? Task.WhenAll(new[] { Left_, Right_ }.Where(p => p.Tab.Listing?.Kind == kind).Select(p => p.RefreshAsync())) : Task.CompletedTask;

@@ -366,7 +366,7 @@ public class PathTests
     [Fact]
     public async Task Programs_that_go_on_running_do_not_hold_up_a_command()
     {
-        using var process = Process.Start(new ProcessStartInfo("cmd.exe", "/d /c \"echo done & start /b ping -n 6 127.0.0.1\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
+        using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c \"echo done & start /b waitfor /t 5 {TempDirectory.Nobody}\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
         var output = new StringBuilder();
         process.OutputDataReceived += (_, e) => output.AppendLine(e.Data);
         process.BeginOutputReadLine();

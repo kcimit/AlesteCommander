@@ -8,6 +8,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using AlesteCommander.Core.Archives;
+using AlesteCommander.Core.Devices;
 using AlesteCommander.Core.Files;
 using AlesteCommander.Core.Operations;
 using AlesteCommander.Core.Rename;
@@ -38,7 +39,7 @@ public partial class FilePanel : UserControl
     {
         InitializeComponent();
         _watchDelay = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(150) };
-        _watchDelay.Tick += async (_, _) => { _watchDelay.Stop(); await RefreshAsync(); };
+        _watchDelay.Tick += async (_, _) => { _watchDelay.Stop(); await RefreshAsync(isQuiet: DeviceFiles.IsPath(Tab.Path)); };
         // Rows lose their "new file" color with time.
         _aging = new DispatcherTimer(TimeSpan.FromMinutes(1), DispatcherPriority.Background, (_, _) => Recolor(), Dispatcher);
 
@@ -86,8 +87,10 @@ public partial class FilePanel : UserControl
     /// <summary>Files were dropped here: paths, target directory, move.</summary>
     public event Action<string[], string, bool>? FilesDropped;
     public event Action<string>? ErrorOccurred;
-    /// <summary>The user has unlocked a drive, such as "J:\".</summary>
-    public event Action<string>? DriveUnlocked;
+    /// <summary>A drive such as "J:\" was unlocked, or can be opened although it was not available before, or the other way round.</summary>
+    public event Action<string>? DriveChanged;
+    /// <summary>A drive was clicked with the right button, at this place of the screen.</summary>
+    public event Action<string, Point>? DriveContextRequested;
 
     /// <summary>Tests replace these, because they cannot lock a drive or make it slow.</summary>
     internal Func<string, CancellationToken, (long Bytes, int Files, int Directories)> MeasureDirectory { get; set; } = ListingService.Measure;
@@ -121,6 +124,7 @@ public partial class FilePanel : UserControl
     {
         _ended = true;
         CancelLoading();
+        foreach (PanelTab tab in Tabs) tab.StopMeasuring();
         StopWatching();
         _aging.Stop();
         Theme.Changed -= OnThemeChanged;
@@ -143,7 +147,7 @@ public partial class FilePanel : UserControl
     public async Task<bool> NavigateAsync(string path, string? focus = null, bool record = true) => await GoToAsync(path, focus, record) == LoadResult.Done;
 
     /// <param name="otherwise">Opened when the path does not exist.</param>
-    private async Task<LoadResult> GoToAsync(string path, string? focus, bool record, string? otherwise = null)
+    private async Task<LoadResult> GoToAsync(string path, string? focus, bool record, string? otherwise = null, bool isQuiet = false)
     {
         path = PathUtil.Normalize(Environment.ExpandEnvironmentVariables(path));
         string from = Tab.Path;
@@ -155,7 +159,7 @@ public partial class FilePanel : UserControl
         PanelTab tab = Tab;
         nint window = Window.GetWindow(this) is { } owner ? new WindowInteropHelper(owner).Handle : 0;
         bool locked = false;
-        LoadResult loaded = await LoadAsync(tab, List, focus, keepState: false);
+        LoadResult loaded = await LoadAsync(tab, List, focus, keepState: false, isQuiet, DeviceFiles.IsPath(path));
         if (loaded == LoadResult.Cancelled && locked && await UnlockAsync(tab, Path.GetPathRoot(path)!)) loaded = await LoadAsync(tab, List, focus, keepState: false);
         if (loaded != LoadResult.Done) return loaded;
         if (record && from.Length > 0 && !PathUtil.Same(from, tab.Path))
@@ -170,7 +174,7 @@ public partial class FilePanel : UserControl
         Listing List(CancellationToken ct)
         {
             try { return ListPlace(otherwise is null || Directory.Exists(PathUtil.Extended(path)) ? path : otherwise, window, ct); }
-            catch (IOException e) when (!locked && path is [_, ':', ..] && BitLocker.IsLocked(e))
+            catch (IOException e) when (!locked && path is [_, ':', ..] && Drives.IsLocked(e))
             {
                 locked = true; // not asked twice: after that it is an error like others
                 throw new OperationCanceledException();
@@ -188,7 +192,7 @@ public partial class FilePanel : UserControl
         try { open = await UnlockDrive(root); }
         catch (Win32Exception e) { ErrorOccurred?.Invoke(e.Message); }
         if (_ended) return false;
-        if (open) DriveUnlocked?.Invoke(root);
+        if (open) DriveChanged?.Invoke(root);
         if (_loading is not null || !ReferenceEquals(tab, Tab) || tab.Path != shown) return false;
         UpdateStatus();
         return open;
@@ -210,15 +214,16 @@ public partial class FilePanel : UserControl
         }
     }
 
-    public Task RefreshAsync()
+    /// <param name="isQuiet">Nobody has asked for it, so an error only stands in the status line.</param>
+    public Task RefreshAsync(bool isQuiet = false)
     {
         // Files that change in the old directory must not stop the way to the next one. If that fails, they are still shown.
         if (_navigating) { _watchDelay.Start(); return Task.CompletedTask; }
         PanelTab tab = Tab;
-        if (tab.Listing?.Kind == LocationKind.Results) return RefreshResultsAsync(tab);
+        if (tab.Listing?.IsFound == true) return RefreshResultsAsync(tab, isQuiet);
         if (tab.Path.Length == 0) return Task.CompletedTask;
         if (tab.Path == Places.Network) return SearchComputersAsync(tab);
-        return LoadAsync(tab, ct => tab.IsFlat ? ListingService.ListFlat(tab.Path, tab.FlatRoots, null, ct) : ListDirectory(tab.Path, ct), null, keepState: true);
+        return LoadAsync(tab, ct => tab.IsFlat ? ListingService.ListFlat(tab.Path, tab.FlatRoots, null, ct) : ListDirectory(tab.Path, ct), null, keepState: true, isQuiet);
     }
 
     /// <summary>
@@ -241,9 +246,16 @@ public partial class FilePanel : UserControl
         if (tab.View.All(i => i.IsParent)) Status.Text = @"Windows finds no computers. Click the path and enter \\computer to open one.";
     }
 
-    private Task RefreshResultsAsync(PanelTab tab)
+    private Task RefreshResultsAsync(PanelTab tab, bool isQuiet)
     {
         Listing old = tab.Listing!;
+        if (old.IsFoundOnDevice)
+            return LoadAsync(tab, ct =>
+            {
+                try { return old with { Items = [.. DeviceFiles.Renew(old.Items.FindAll(i => !i.IsParent), ct), .. old.Items.Where(i => i.IsParent)] }; }
+                // Otherwise the panel would leave the results for a directory that is there.
+                catch (IOException e) when (e is DirectoryNotFoundException or FileNotFoundException) { throw new IOException(e.Message, e); }
+            }, null, keepState: true, isQuiet);
         return LoadAsync(tab, ct =>
         {
             var items = new List<FileItem>();
@@ -259,18 +271,20 @@ public partial class FilePanel : UserControl
                     });
             }
             return old with { Items = items };
-        }, null, keepState: true);
+        }, null, keepState: true, isQuiet);
     }
 
     /// <summary>Gives search results that were renamed, or that lie in a renamed directory, their new paths. Otherwise the next refresh would drop them.</summary>
-    public void Follow(IReadOnlyList<(string From, string To)> renamed)
+    /// <param name="replaced">The path of a file that is gone, because a renamed one has taken its place.</param>
+    public void Follow(IReadOnlyList<(string From, string To)> renamed, string? replaced = null)
     {
         if (renamed.Count == 0) return;
         foreach (PanelTab tab in Tabs)
         {
             if (tab.Listing is not { Kind: LocationKind.Results } listing) continue;
             var paths = RenameEngine.Paths(renamed, listing.Items.Select(i => i.FullPath));
-            tab.Listing = listing with { Items = listing.Items.Select(i => Renamed(i, paths)).ToList() };
+            var items = replaced is null ? listing.Items : listing.Items.Where(i => i.IsParent || !PathUtil.Same(i.FullPath, replaced));
+            tab.Listing = listing with { Items = items.Select(i => Renamed(i, paths)).ToList() };
         }
 
         static FileItem Renamed(FileItem item, IReadOnlyDictionary<string, string> paths) => item.IsParent || RenameEngine.Moved(item.FullPath, paths) is not { } path || path == item.FullPath ? item : new FileItem
@@ -289,16 +303,17 @@ public partial class FilePanel : UserControl
     /// <summary>Shows search results as if they were a directory.</summary>
     public Task ShowResultsAsync(IReadOnlyList<FileItem> results, string origin)
     {
-        var items = results.Select(r => new FileItem
+        bool isDevice = DeviceFiles.IsPath(origin);
+        var items = results.Select(r => isDevice ? DeviceFiles.Found(r) : new FileItem
         {
             Name = r.FullPath, FullPath = r.FullPath, Length = r.Length, ModifiedUtcTicks = r.ModifiedUtcTicks, Attributes = r.Attributes, ReparseTag = r.ReparseTag,
         }).Append(FileItem.Parent(origin, 0, 0)).ToList();
         NewTab(null);
-        return LoadAsync(Tab, _ => new Listing(origin, LocationKind.Results, items), null, keepState: false);
+        return LoadAsync(Tab, _ => new Listing(origin, isDevice ? LocationKind.Device : LocationKind.Results, items) { IsFoundOnDevice = isDevice }, null, keepState: false);
     }
 
     /// <summary>Lists in the background and swaps the result in. A newer request cancels an older one.</summary>
-    internal async Task<LoadResult> LoadAsync(PanelTab tab, Func<CancellationToken, Listing> list, string? focus, bool keepState)
+    internal async Task<LoadResult> LoadAsync(PanelTab tab, Func<CancellationToken, Listing> list, string? focus, bool keepState, bool isQuiet = false, bool isDevice = false)
     {
         _loading?.Cancel();
         var cancel = new CancellationTokenSource();
@@ -321,12 +336,14 @@ public partial class FilePanel : UserControl
 
             // Only a slow directory replaces the old contents by a note; fast ones just appear.
             if (!keepState && await Task.WhenAny(work, Task.Delay(250, cancel.Token)) != work && !cancel.IsCancellationRequested)
-                Status.Text = "Loading … (Esc cancels)";
+                Status.Text = isDevice && DeviceFiles.IsReceiving ? "A file is copied to the device. Loading after that … (Esc cancels)" : "Loading … (Esc cancels)";
             // Cancelled listings may hang in a network call, so they are abandoned rather than awaited.
             Listing result = await work.WaitAsync(cancel.Token);
             if (cancel.IsCancellationRequested) return LoadResult.Cancelled;
+            // A drive that has to wake up takes seconds, and meanwhile the user may have chosen another order.
+            if (tab.Sort != sort) FileSorter.Sort(result.Items, tab.Sort, natural, directoriesFirst);
 
-            _lastLoadCost = clock.ElapsedMilliseconds;
+            _lastLoadCost = result.Took ?? clock.ElapsedMilliseconds;
             Show(tab, result, focus, keepState);
             return LoadResult.Done;
         }
@@ -346,12 +363,13 @@ public partial class FilePanel : UserControl
                 if (await search is { } parent && !PathUtil.Same(parent, tab.Path))
                 {
                     _loading = null;
-                    return await GoToAsync(parent, null, record: false);
+                    return await GoToAsync(parent, null, record: false, isQuiet: isQuiet);
                 }
             }
             UpdateStatus();
             (_loading, _navigating) = (null, false);
-            ErrorOccurred?.Invoke(e.Message);
+            if (isQuiet) Status.Text = e.Message.Split('\n')[0];
+            else ErrorOccurred?.Invoke(e.Message);
             return LoadResult.Failed;
         }
         finally
@@ -361,12 +379,13 @@ public partial class FilePanel : UserControl
         }
     }
 
-    private static string? NearestExisting(string? path, CancellationToken ct)
+    internal static string? NearestExisting(string? path, CancellationToken ct)
     {
         for (string? p = path; p is not null; p = PathUtil.Parent(p))
         {
             ct.ThrowIfCancellationRequested();
-            if (Directory.Exists(PathUtil.Extended(p))) return p;
+            // "This PC" is always there, also when a phone is not. A share that is lost for a moment must not lead to the list "Network".
+            if (PathUtil.Same(p, Places.ThisPc) || (DeviceFiles.IsPath(p) ? DeviceFiles.IsDirectory(p, ct) : Directory.Exists(PathUtil.Extended(p)))) return p;
         }
         return null;
     }
@@ -394,6 +413,7 @@ public partial class FilePanel : UserControl
         }
         else
         {
+            tab.StopMeasuring();
             tab.Filter = "";
             if (visible && _filterMode) CloseSearch(keepFilter: true);
         }
@@ -420,8 +440,8 @@ public partial class FilePanel : UserControl
     /// <summary>Keeps marks and calculated sizes over a refresh and lets changed rows glow. True when there were such sizes.</summary>
     private static bool CarryOver(Listing old, Listing fresh)
     {
-        // An archive can hold files whose names differ only in upper and lower case. The mark of one must not go over to the other.
-        var before = new Dictionary<string, FileItem>(old.Items.Count, fresh.Kind == LocationKind.Archive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        // An archive or a phone can hold files whose names differ only in upper and lower case. The mark of one must not go over to the other.
+        var before = new Dictionary<string, FileItem>(old.Items.Count, fresh.Kind is LocationKind.Archive or LocationKind.Device ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
         foreach (FileItem item in old.Items) before[item.FullPath] = item;
         bool flash = Behavior.FlashUpdatedFiles;
         long now = Environment.TickCount64;
@@ -575,7 +595,7 @@ public partial class FilePanel : UserControl
     public PanelSession Save()
     {
         SaveView(Tab);
-        var keep = Tabs.Where(t => t.Listing?.Kind != LocationKind.Results && t.Path.Length > 0).ToList();
+        var keep = Tabs.Where(t => t.Listing?.IsFound != true && t.Path.Length > 0).ToList();
         return new PanelSession
         {
             Tabs = keep.Select(t => new TabSession { Path = t.Path, Sort = t.Sort.Field, Descending = t.Sort.Descending, Current = t.CurrentName }).ToList(),
@@ -638,12 +658,14 @@ public partial class FilePanel : UserControl
         int index = Tabs.IndexOf(tab);
         if (ReferenceEquals(tab, Tab)) SwitchTo(Tabs[index == Tabs.Count - 1 ? index - 1 : index + 1]);
         Tabs.Remove(tab);
+        tab.StopMeasuring();
         RebuildTabs();
     }
 
     public void CloseOtherTabs(PanelTab tab)
     {
         SwitchTo(tab);
+        foreach (PanelTab other in Tabs) if (!ReferenceEquals(other, tab)) other.StopMeasuring();
         Tabs.RemoveAll(t => !ReferenceEquals(t, tab));
         RebuildTabs();
     }
@@ -710,7 +732,7 @@ public partial class FilePanel : UserControl
         PathSegments.Children.Clear();
         string path = Tab.Path;
         string brush = _isActive ? "Ac.ActivePathText" : "Ac.WindowText";
-        if (Tab.Listing?.Kind == LocationKind.Results || Tab.IsFlat)
+        if (Tab.Listing?.IsFound == true || Tab.IsFlat)
         {
             var note = new TextBlock { Text = Tab.IsFlat ? "[flat view]  " : $"[{Tab.Listing!.Items.Count - 1} results]  " };
             note.SetResourceReference(TextBlock.ForegroundProperty, brush);
@@ -723,7 +745,7 @@ public partial class FilePanel : UserControl
             int slash = path.IndexOf('\\', i);
             int end = i < start ? start : slash < 0 ? path.Length : slash + 1;
             string target = path[..end];
-            var part = new TextBlock { Text = i == start ? Places.NameOf(target) ?? path[i..end] : path[i..end], Cursor = Cursors.Hand };
+            var part = new TextBlock { Text = i == start && Places.NameOf(target.TrimEnd('\\')) is { } place ? place + (slash < 0 ? "" : "\\") : path[i..end], Cursor = Cursors.Hand };
             part.SetResourceReference(TextBlock.ForegroundProperty, brush);
             part.MouseEnter += (_, _) => part.TextDecorations = TextDecorations.Underline;
             part.MouseLeave += (_, _) => part.TextDecorations = null;
@@ -764,8 +786,17 @@ public partial class FilePanel : UserControl
 
     public async void UpdateSpace()
     {
+        UpdateDetour();
         string root = PathUtil.Root(Tab.Path);
         DriveButton.Content = root.Length == 2 ? root.ToLowerInvariant().TrimEnd(':') : PathUtil.IsUnc(Tab.Path) ? PathUtil.NetworkRoot : "?";
+        if (Tab.Listing is { Kind: LocationKind.Device } listing)
+        {
+            // Came with the listing, so that the device is not asked again.
+            SpaceText.Text = listing.FreeSpace is { } space ? SizeFormat.Format(space) + " free" : " ";
+            SpaceText.ToolTip = listing.FreeSpace is { } exact ? $"{SizeFormat.FormatExact(exact)} bytes free" : null;
+            Gauge.Used = -1;
+            return;
+        }
         var (free, total) = await Task.Run(() =>
         {
             try
@@ -780,6 +811,21 @@ public partial class FilePanel : UserControl
         SpaceText.Text = free < 0 ? " " : SizeFormat.Format(free) + " free";
         SpaceText.ToolTip = free < 0 ? null : $"{SizeFormat.FormatExact(free)} of {SizeFormat.FormatExact(total)} bytes free";
         Gauge.Used = total > 0 ? 1 - (double)free / total : -1;
+    }
+
+    /// <summary>Says so when the files come through a VPN although their computer is in the own network. A slow drive looks like a slow program otherwise.</summary>
+    private async void UpdateDetour()
+    {
+        string path = Tab.Path, root = PathUtil.Root(path);
+        if (DetourText.Tag as string != root) DetourText.Visibility = Visibility.Collapsed; // that was another drive
+        DetourFinding? found = Tab.Listing?.Kind is LocationKind.Disk or LocationKind.Archive && PathUtil.IsRemote(path) ? await Task.Run(() => Detour.Of(path)) : null;
+        if (root != PathUtil.Root(Tab.Path)) return;
+        DetourText.Tag = root;
+        DetourText.Visibility = found is null ? Visibility.Collapsed : Visibility.Visible;
+        if (found is null) return;
+        DetourText.Text = $"  {found.Server} comes through {found.Vpn}, which can be slow";
+        DetourText.ToolTip = $"A computer named {found.Server} is also in your own network, at {found.Direct}, but its files come through {found.Vpn}. That can be many times slower.\n\n"
+            + $"To reach it directly, disconnect {found.Vpn}, open the directory again, and then connect {found.Vpn} again. Windows keeps the direct connection as long as it is in use.";
     }
 
     // ---------------------------------------------------------------- list, marks, status
@@ -820,6 +866,8 @@ public partial class FilePanel : UserControl
 
     public PanelContext Context()
     {
+        // No other program can do anything with the paths of a phone.
+        if (Tab.Listing?.Kind == LocationKind.Device) return new PanelContext(null, null, []);
         string? directory = Tab.Listing is { Kind: LocationKind.Archive, ArchiveFile: { } archive } ? Path.GetDirectoryName(archive)! : Places.IsPlace(Tab.Path) ? null : Tab.Path;
         return new PanelContext(directory, HasFiles && Current is { IsParent: false } c ? c.FullPath : null, SelectedOrCurrent().Select(i => i.FullPath).ToList());
     }
@@ -874,20 +922,29 @@ public partial class FilePanel : UserControl
         if (moveDown) List.MoveCursor(List.Cursor + 1);
         MarksChanged();
         // On a list of drives or computers, this would read all of them.
-        if (item.IsSelected && item is { IsDirectory: true, CalculatedSize: FileItem.SizeUnknown, InnerPath: null } && !Places.IsPlace(Tab.Path)) await MeasureAsync([item]);
+        if (item.IsSelected && item is { IsDirectory: true, CalculatedSize: FileItem.SizeUnknown } && !Places.IsPlace(Tab.Path)) await MeasureAsync([item]);
     }
 
-    /// <summary>Calculates the sizes of the directories among the items, one after another, and returns what they contain together.</summary>
-    public async Task<(long Bytes, int Files, int Directories)> MeasureAsync(IReadOnlyList<FileItem> items)
+    /// <summary>
+    /// Calculates the sizes of the directories among the items, one after another, and returns what they contain together. Null when the tab has gone to another directory meanwhile.
+    /// </summary>
+    public async Task<(long Bytes, int Files, int Directories)?> MeasureAsync(IReadOnlyList<FileItem> items)
     {
         PanelTab tab = Tab;
-        var directories = items.Where(i => i is { IsDirectory: true, IsParent: false, InnerPath: null }).ToList();
+        CancellationToken ct = tab.Measuring;
+        var directories = items.Where(i => i is { IsDirectory: true, IsParent: false }).ToList();
+        if (tab.Listing?.ArchiveFile is { } archive) return await MeasureInsideAsync(tab, archive, directories, ct);
         foreach (FileItem item in directories) item.CalculatedSize = FileItem.SizeWaiting;
         var sum = (Bytes: 0L, Files: 0, Directories: 0);
         foreach (FileItem item in directories)
         {
             Show(item, FileItem.SizeInWork);
-            var part = await Task.Run(() => MeasureDirectory(item.FullPath, default));
+            (long Bytes, int Files, int Directories) part;
+            // A computer that does not answer is left behind, as with listings.
+            try { part = await Task.Run(() => MeasureDirectory(item.FullPath, ct), ct).WaitAsync(ct); }
+            catch (OperationCanceledException) { return null; }
+            // A phone that was taken away meanwhile.
+            catch (IOException) { foreach (FileItem open in directories.Where(d => d.CalculatedSize < 0)) Show(open, FileItem.SizeUnknown); throw; }
             Show(item, part.Bytes);
             sum = (sum.Bytes + part.Bytes, sum.Files + part.Files, sum.Directories + part.Directories);
         }
@@ -898,6 +955,28 @@ public partial class FilePanel : UserControl
             item.CalculatedSize = size;
             // The list may have been refreshed in the meantime, and another tab may be in front.
             if (tab.Listing?.Items.Find(i => i.FullPath == item.FullPath) is { } shown) shown.CalculatedSize = size;
+            MarksChanged();
+        }
+    }
+
+    private async Task<(long Bytes, int Files, int Directories)?> MeasureInsideAsync(PanelTab tab, string archive, List<FileItem> directories, CancellationToken ct)
+    {
+        var paths = directories.Select(i => i.InnerPath!).ToHashSet();
+        Show(_ => FileItem.SizeInWork);
+        try
+        {
+            var parts = await Task.Run(() => ListingService.MeasureInside(archive, paths, ct), ct).WaitAsync(ct);
+            Show(path => parts[path].Bytes);
+            return (parts.Values.Sum(p => p.Bytes), parts.Values.Sum(p => p.Files), parts.Values.Sum(p => p.Directories));
+        }
+        catch (OperationCanceledException) { return null; }
+        // The archive can be gone or half written by now.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Show(_ => FileItem.SizeUnknown); throw; }
+
+        void Show(Func<string, long> size)
+        {
+            // The list may have been refreshed in the meantime, and another tab may be in front.
+            foreach (FileItem item in directories.Concat(tab.Listing?.Items.Where(i => i.InnerPath is { } path && paths.Contains(path)) ?? [])) item.CalculatedSize = size(item.InnerPath!);
             MarksChanged();
         }
     }
@@ -1008,7 +1087,7 @@ public partial class FilePanel : UserControl
 
     public void BeginRename()
     {
-        if (Current is not { IsParent: false } item || !HasFiles || Tab.Listing?.Kind is LocationKind.Archive or LocationKind.Server) return;
+        if (Current is not { IsParent: false } item || !HasFiles || Tab.Listing?.Kind is LocationKind.Archive or LocationKind.Server or LocationKind.Device) return;
         _renaming = item;
         RenameEdit.FontFamily = new FontFamily(Theme.Current.Settings.FontFamily);
         RenameEdit.FontSize = Theme.Current.Settings.FontSize * 0.9;
@@ -1052,34 +1131,41 @@ public partial class FilePanel : UserControl
         if (_renaming is not { } item) return;
         _renaming = null;
         RenameEdit.Visibility = Visibility.Collapsed;
-        string name = RenameEdit.Text.Trim();
-        if (name == PathUtil.FileName(item.FullPath)) return;
-        if (!PathUtil.IsValidName(name)) { ErrorOccurred?.Invoke($"\"{name}\" is not a valid file name."); return; }
-        await RenameAsync(item, name);
+        await RenameAsync(item, RenameEdit.Text.Trim());
     }
 
+    /// <summary>When another file has the name already, the user can replace that one or choose another name.</summary>
     public async Task RenameAsync(FileItem item, string name)
     {
-        string target = Path.Combine(Path.GetDirectoryName(item.FullPath)!, name);
         try
         {
-            await Task.Run(() =>
+            string target;
+            FileItem? old;
+            while (true)
             {
-                if (!PathUtil.Same(item.FullPath, target) && NativeFind.Get(target) is not null) throw new IOException($"\"{name}\" already exists.");
-                string from = PathUtil.Extended(item.FullPath), to = PathUtil.Extended(target);
-                if (item.IsDirectory) Directory.Move(from, to);
-                else File.Move(from, to);
-            });
+                if (name == PathUtil.FileName(item.FullPath)) return;
+                if (name.Length > LongNames.Most) throw new IOException(LongNames.ForWindows(name));
+                if (!PathUtil.IsValidName(name)) throw new IOException($"\"{name}\" is not a valid file name.");
+                target = Path.Combine(Path.GetDirectoryName(item.FullPath)!, name);
+                FileItem source = item;
+                (old, source) = await Task.Run(() => PathUtil.Same(item.FullPath, target) || NativeFind.Get(target) is not { } there ? (null, item) : (there, RenameEngine.MayReplace(item, there)));
+                if (old is null) break;
+                var (choice, other) = ConflictDialog.Show(Window.GetWindow(this), new Conflict(source, old), isOnly: true);
+                if (choice == ConflictChoice.Overwrite) break;
+                if (choice != ConflictChoice.Rename) return;
+                name = other ?? "";
+            }
+            await Task.Run(() => RenameEngine.Rename(item, target, old));
             // In search results and in the flat view, the name in the list is a path.
             string shown = item.Name[..^PathUtil.FileName(item.FullPath).Length] + name;
             if (ReferenceEquals(Current, item)) (Tab.CurrentName, Tab.CurrentPath) = (shown, target);
-            Follow([(item.FullPath, target)]);
-            Other.Follow([(item.FullPath, target)]);
+            Follow([(item.FullPath, target)], old?.FullPath);
+            Other.Follow([(item.FullPath, target)], old?.FullPath);
             await Task.WhenAll(RefreshAsync(shown), Other.Tab.Listing?.Kind == LocationKind.Results ? Other.RefreshAsync() : Task.CompletedTask);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            ErrorOccurred?.Invoke(e.Message);
+            ErrorOccurred?.Invoke(LongNames.Explain(e, name));
         }
     }
 
@@ -1094,7 +1180,7 @@ public partial class FilePanel : UserControl
 
     private void StartDrag()
     {
-        if (Tab.Listing?.Kind is LocationKind.Archive or LocationKind.Server) return;
+        if (Tab.Listing?.Kind is LocationKind.Archive or LocationKind.Server or LocationKind.Device) return;
         string[] paths = SelectedOrCurrent().Select(i => i.FullPath).ToArray();
         if (paths.Length == 0) return;
         var data = new DataObject(DataFormats.FileDrop, paths);
@@ -1195,17 +1281,22 @@ public partial class FilePanel : UserControl
 
     // ---------------------------------------------------------------- drives and preview
 
-    public void ShowDrives(IReadOnlyList<(string Root, string Label)> drives)
+    private readonly HashSet<string> _awayDrives = new(StringComparer.OrdinalIgnoreCase);
+
+    public void ShowDrives(IReadOnlyList<(string Root, string Label, bool IsAway)> drives)
     {
+        _awayDrives.Clear();
+        _awayDrives.UnionWith(drives.Where(d => d.IsAway).Select(d => d.Root));
         DriveBar.Visibility = Theme.Current.Settings.ShowDriveBar ? Visibility.Visible : Visibility.Collapsed;
         DriveBar.Children.Clear();
-        foreach (var (root, label) in drives)
+        foreach (var (root, label, isAway) in drives)
         {
-            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Opacity = isAway ? Controls.FileListView.Away : 1 };
             content.Children.Add(new Image { Source = IconCache.GetDrive(root), Width = 16, Height = 16, Margin = new Thickness(0, 0, 4, 0) });
             content.Children.Add(new TextBlock { Text = root[..1].ToLowerInvariant(), VerticalAlignment = VerticalAlignment.Center });
             var button = new Button { Style = (Style)FindResource("Ac.FlatButton"), Padding = new Thickness(5, 0, 5, 0), Content = content, ToolTip = label };
             button.Click += (_, _) => { Activate(); OpenDrive(root); };
+            button.MouseRightButtonUp += (_, e) => { e.Handled = true; Activate(); DriveContextRequested?.Invoke(root, button.PointToScreen(e.GetPosition(button))); };
             DriveBar.Children.Add(button);
         }
         var network = new Button { Style = (Style)FindResource("Ac.FlatButton"), Padding = new Thickness(5, 0, 5, 0), Content = PathUtil.NetworkRoot, ToolTip = "Network, recycle bin, this PC, uninstaller" };
@@ -1214,14 +1305,18 @@ public partial class FilePanel : UserControl
     }
 
     /// <summary>Returns to the directory that was last used on the drive.</summary>
-    public void OpenDrive(string root)
+    public void OpenDrive(string root) => _ = OpenDriveAsync(root);
+
+    private async Task OpenDriveAsync(string root)
     {
         FocusList();
-        if (PathUtil.IsNetwork(root)) { _ = NavigateAsync(root); return; }
+        if (PathUtil.IsNetwork(root)) { await NavigateAsync(root); return; }
         string? last = Tabs.SelectMany(t => t.Back.AsEnumerable().Reverse().Prepend(t.Path)).Concat(Other.Tabs.Select(t => t.Path))
             .FirstOrDefault(p => PathUtil.Root(p) == PathUtil.Root(root));
-        if (last is null || PathUtil.Root(Tab.Path) == PathUtil.Root(root)) _ = NavigateAsync(root);
-        else _ = GoToAsync(last, null, record: true, otherwise: root);
+        bool toRoot = last is null || PathUtil.Root(Tab.Path) == PathUtil.Root(root);
+        LoadResult result = toRoot ? await GoToAsync(root, null, record: true) : await GoToAsync(last!, null, record: true, otherwise: root);
+        // Not every card reader and no server tells when that has changed.
+        if (result != LoadResult.Cancelled && (result == LoadResult.Done) == _awayDrives.Contains(root)) DriveChanged?.Invoke(root);
     }
 
     /// <summary>Covers the list with a preview, or uncovers it again.</summary>
@@ -1242,11 +1337,34 @@ public partial class FilePanel : UserControl
     public bool IsWritableArchive => IsArchive && ArchivePath.IsWritable(Tab.Listing!.ArchiveFile!);
 
     /// <summary>Refreshes when one of the directories is shown here; used where no change notifications arrive.</summary>
+    private (DeviceWriteOperation Operation, string Path, int Count)? _shownArrivals;
+    private long _nextArrivals;
+
+    /// <summary>Shows from time to time what has come to a phone or camera so far. Nothing watches the directories there.</summary>
+    public async void RefreshDuring(DeviceWriteOperation operation)
+    {
+        // Listing can wait until a large file has arrived, and must not begin anew all the time.
+        if (IsLoading || !DeviceFiles.IsPath(Tab.Path) || Tab.Listing?.IsFound == true || Environment.TickCount64 < _nextArrivals) return;
+        var now = (operation, Tab.Path, operation.ArrivedIn(Tab.Path));
+        if (now.Item3 == 0 || _shownArrivals == now) return;
+        _shownArrivals = now;
+        await RefreshAsync(isQuiet: true);
+        const int pause = 3000;
+        _nextArrivals = Environment.TickCount64 + Math.Max(pause, _lastLoadCost * 10);
+    }
+
     public void RefreshIfShowing(FileOperation operation)
     {
         bool affected;
+        if (Tab.Listing?.IsFoundOnDevice == true)
+        {
+            // To look at all of them again takes a while, so only when something on a device has changed.
+            lock (operation.TouchedDirectories) affected = operation.TouchedDirectories.Any(DeviceFiles.IsPath);
+            if (affected) _ = RefreshAsync(isQuiet: true);
+            return;
+        }
         lock (operation.TouchedDirectories) affected = Tab.IsFlat || operation.TouchedDirectories.Any(d => PathUtil.Same(d, Tab.Path) || (IsArchive && PathUtil.IsInside(Tab.Path, d)));
-        if (affected || Tab.Listing?.Kind == LocationKind.Results || (Tab.Listing?.Kind == LocationKind.Bin && operation is DeleteOperation)) _ = RefreshAsync();
+        if (affected || (operation is DeviceWriteOperation device && device.ArrivedIn(Tab.Path) > 0) || Tab.Listing?.Kind == LocationKind.Results || (Tab.Listing?.Kind == LocationKind.Bin && operation is DeleteOperation)) _ = RefreshAsync();
         UpdateSpace();
     }
 }

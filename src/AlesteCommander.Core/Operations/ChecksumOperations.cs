@@ -24,11 +24,7 @@ public sealed class ChecksumOperation(IReadOnlyList<string> paths, string? list,
     {
         if (list is not null) TryTarget(list);
         var files = new List<FileItem>();
-        foreach (string path in paths)
-        {
-            FileItem? item = null;
-            if (Attempt(path, () => item = Get(path) ?? throw new FileNotFoundException("Not found: " + path))) Collect(item!, files);
-        }
+        Count(paths, (_, item, ahead) => Collect(item, files, ahead));
         // Not the list that is replaced, and no checksums of checksums, which would grow in number each time.
         files.RemoveAll(f => list is null ? Checksums.IsList(f.Name) : PathUtil.Same(f.FullPath, list));
         ICollection<FileItem> left = LeaveOutLinks(files);
@@ -72,15 +68,15 @@ public sealed class ChecksumOperation(IReadOnlyList<string> paths, string? list,
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new IOException($"The checksums cannot be saved as \"{list}\".\n\n{e.Message}", e); }
     }
 
-    private void Collect(FileItem item, List<FileItem> files)
+    private void Collect(FileItem item, List<FileItem> files, ReadAhead ahead)
     {
         Checkpoint();
         CurrentFile = item.FullPath;
-        if (!item.IsDirectory) { files.Add(item); return; }
+        if (!item.IsDirectory) { files.Add(item); AddTotals(1, item.Length); return; }
         if (item.IsLink) return; // it may lead back to where we come from
         List<FileItem> children = [];
-        if (Attempt(item.FullPath, () => children = List(item.FullPath, Token)))
-            foreach (FileItem child in children.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)) Collect(child, files);
+        if (Attempt(item.FullPath, () => children = ahead.List(item.FullPath)))
+            foreach (FileItem child in children.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase)) Collect(child, files, ahead);
     }
 
     /// <summary>
@@ -93,13 +89,13 @@ public sealed class ChecksumOperation(IReadOnlyList<string> paths, string? list,
             string? name = null;
             if (_forAll is not { } choice)
             {
-                (choice, name) = Prompts.OnConflict(this, new Conflict(new FileItem { Name = PathUtil.FileName(target), FullPath = target, ModifiedUtcTicks = DateTime.UtcNow.Ticks }, existing));
-                if (choice is ConflictChoice.OverwriteAll or ConflictChoice.OverwriteOlder or ConflictChoice.SkipAll or ConflictChoice.RenameAll) _forAll = choice;
+                (choice, name) = Prompts.OnConflict(this, new Conflict(new FileItem { Name = PathUtil.FileName(target), FullPath = target, ModifiedUtcTicks = DateTime.UtcNow.Ticks }, existing, HasSize: false));
+                if (choice.IsForAll()) _forAll = choice;
             }
             switch (choice)
             {
                 case ConflictChoice.Overwrite or ConflictChoice.OverwriteAll or ConflictChoice.OverwriteOlder: return target;
-                case ConflictChoice.Skip or ConflictChoice.SkipAll: return null;
+                case ConflictChoice.Skip or ConflictChoice.SkipAll or ConflictChoice.OverwriteOtherSize: return null; // the last one is not offered
                 case ConflictChoice.Cancel: throw new OperationCanceledException();
                 case ConflictChoice.Rename when name is { Length: > 0 }: target = PathUtil.Combine(Path.GetDirectoryName(target)!, name); break;
                 default: return PathUtil.UniqueName(target);

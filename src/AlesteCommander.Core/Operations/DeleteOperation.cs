@@ -50,17 +50,7 @@ public sealed partial class DeleteOperation(IReadOnlyList<string> paths, DeleteM
         foreach (string path in paths) Touch(Path.GetDirectoryName(path));
         if (mode == DeleteMode.RecycleBin) { Recycle(); return; }
 
-        foreach (string path in paths)
-        {
-            CurrentFile = path;
-            FileItem? item = NativeFind.Get(path);
-            if (item is { IsDirectory: true, IsLink: false })
-            {
-                var (bytes, files, directories) = ListingService.Measure(path, Token);
-                AddTotals(files + directories + 1, mode == DeleteMode.Wipe ? bytes : 0);
-            }
-            else AddTotals(1, mode == DeleteMode.Wipe ? item?.Length ?? 0 : 0);
-        }
+        CountTrees(paths, withBytes: mode == DeleteMode.Wipe);
         foreach (string path in paths)
         {
             FileItem? item = null;
@@ -93,7 +83,7 @@ public sealed partial class DeleteOperation(IReadOnlyList<string> paths, DeleteM
             foreach (string path in left)
             {
                 BeginFile(path, 0);
-                Attempt(path, () => Recycler(Existing([path])));
+                AttemptRemoval(path, () => Recycler(Existing([path])), (administrator, place) => administrator.Recycle(place));
                 EndFile();
             }
         }
@@ -101,7 +91,7 @@ public sealed partial class DeleteOperation(IReadOnlyList<string> paths, DeleteM
 
     private static string[] Existing(string[] paths) => [.. paths.Where(p => NativeFind.Get(p) is not null)];
 
-    private static void RecycleBatch(string[] batch)
+    internal static void RecycleBatch(string[] batch)
     {
         if (batch.Length == 0) return;
         if (batch.FirstOrDefault(p => !HasRecycleBin(p)) is { } none)
@@ -136,7 +126,7 @@ public sealed partial class DeleteOperation(IReadOnlyList<string> paths, DeleteM
         {
             BeginFile(item.FullPath, 0);
             if (item is { IsReadOnly: true, IsDirectory: false } && !MayTouchProtected(item.FullPath)) { EndFile(); return false; }
-            bool removed = Attempt(item.FullPath, () =>
+            bool removed = AttemptRemoval(item.FullPath, () =>
             {
                 if (item.IsReadOnly) File.SetAttributes(path, item.IsDirectory ? FileAttributes.Directory : FileAttributes.Normal);
                 if (item.IsDirectory) Directory.Delete(path, false);
@@ -147,12 +137,15 @@ public sealed partial class DeleteOperation(IReadOnlyList<string> paths, DeleteM
         }
         if (item.IsDirectory)
         {
+            // Asked before the contents, because the answer counts for everything in the directory. Wiping needs the rights of the user.
+            Rights rights = Rights.Own;
+            if (mode != DeleteMode.Wipe && !Attempt(item.FullPath, () => rights = RightsToRemove(item.FullPath)) || rights == Rights.None) return false;
             List<FileItem> children = [];
             if (!Attempt(item.FullPath, () => children = NativeFind.List(item.FullPath, Token))) return false;
             bool empty = true;
             foreach (FileItem child in children) empty &= Delete(child);
             BeginFile(item.FullPath, 0);
-            bool done = empty && Attempt(item.FullPath, () =>
+            bool done = empty && AttemptRemoval(item.FullPath, () =>
             {
                 if (item.IsReadOnly) File.SetAttributes(path, FileAttributes.Directory);
                 Directory.Delete(path, false);
@@ -163,14 +156,17 @@ public sealed partial class DeleteOperation(IReadOnlyList<string> paths, DeleteM
 
         BeginFile(item.FullPath, mode == DeleteMode.Wipe ? item.Length : 0);
         if (item.IsReadOnly && !MayTouchProtected(item.FullPath)) { EndFile(); return false; }
-        bool deleted = Attempt(item.FullPath, () =>
+        // The helper only deletes, which is less than wiping.
+        bool deleted = mode == DeleteMode.Wipe ? Attempt(item.FullPath, Remove) : AttemptRemoval(item.FullPath, Remove);
+        EndFile();
+        return deleted;
+
+        void Remove()
         {
             if (item.IsReadOnly) File.SetAttributes(path, FileAttributes.Normal);
             if (mode == DeleteMode.Wipe) path = Overwrite(path);
             File.Delete(path);
-        });
-        EndFile();
-        return deleted;
+        }
     }
 
     /// <summary>Overwrites the contents with random data and hides the old name. Returns the new path.</summary>

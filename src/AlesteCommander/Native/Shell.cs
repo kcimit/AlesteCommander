@@ -44,6 +44,13 @@ public static partial class Shell
     /// <summary>Opens a file with its default program.</summary>
     public static void Open(string path, string? arguments = null, string? directory = null, bool elevated = false) => Start(path, arguments, directory, elevated)?.Dispose();
 
+    /// <summary>Returns the number of the process, or null when the user has refused.</summary>
+    public static int? StartAsAdministrator(string program, string arguments)
+    {
+        using Process? process = Start(program, arguments, null, elevated: true);
+        return process?.Id;
+    }
+
     /// <summary>Starts a program and waits for its end. Many uninstallers go on in another process, though.</summary>
     public static async Task RunAsync(string program, string arguments)
     {
@@ -61,7 +68,7 @@ public static partial class Shell
         };
         if (elevated) start.Verb = "runas";
         const int cancelledByUser = 1223;
-        try { return Process.Start(start); }
+        try { return OwnDotNet.Start(start); }
         catch (Win32Exception e) when (e.NativeErrorCode == cancelledByUser) { return null; }
     }
 

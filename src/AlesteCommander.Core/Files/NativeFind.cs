@@ -73,8 +73,18 @@ public static unsafe partial class NativeFind
     }
 
     /// <summary>Returns the item at the path, or null when nothing exists there.</summary>
-    public static FileItem? Get(string path)
+    public static FileItem? Get(string path) => Get(path, out _);
+
+    /// <summary>The same, but throws when the computer did not answer. That is no proof that nothing is there.</summary>
+    public static FileItem? Find(string path)
     {
+        FileItem? item = Get(path, out int error);
+        return item is null && Connection.IsLost(error) ? throw IoError(error, path) : item;
+    }
+
+    private static FileItem? Get(string path, out int error)
+    {
+        error = 0;
         path = path.TrimEnd('\\');
         if (path.EndsWith(':') || path.Length == 0)
         {
@@ -90,6 +100,7 @@ public static unsafe partial class NativeFind
         nint handle = FindFirstFileEx(PathUtil.Extended(path), FindExInfoBasic, &data, 0, 0, 0);
         if (handle == InvalidHandle)
         {
+            error = Marshal.GetLastPInvokeError();
             // UNC share roots cannot be found by name, but they do exist as directories.
             return PathUtil.IsRoot(path) && Directory.Exists(path)
                 ? new FileItem { Name = path, FullPath = path, Attributes = FileAttributes.Directory }
@@ -135,7 +146,12 @@ public static unsafe partial class NativeFind
     public static string? FinalPath(string path)
     {
         using SafeFileHandle file = CreateFile(PathUtil.Extended(path), 0, FileShare.ReadWrite | FileShare.Delete, 0, FileMode.Open, BackupSemantics, 0);
-        if (file.IsInvalid) return null;
+        return file.IsInvalid ? null : FinalPath(file);
+    }
+
+    /// <summary>The same for something that is open already.</summary>
+    internal static string? FinalPath(SafeFileHandle file)
+    {
         // A volume without a drive letter has only its own name.
         foreach (int kind in new[] { VolumeNameDos, VolumeNameGuid })
         {
@@ -275,7 +291,8 @@ public static unsafe partial class NativeFind
         return error switch
         {
             2 => new FileNotFoundException(message, path),
-            3 or 15 or 53 or 67 => new DirectoryNotFoundException(message),
+            3 or 15 => new DirectoryNotFoundException(message),
+            53 or 67 => new DirectoryNotFoundException(message) { HResult = unchecked((int)0x80070000) | error },
             5 => new UnauthorizedAccessException(message),
             _ => new IOException(message, unchecked((int)0x80070000) | error),
         };

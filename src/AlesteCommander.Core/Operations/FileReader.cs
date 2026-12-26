@@ -18,8 +18,28 @@ public abstract class FileReader : FileOperation
     public List<string> LeftOut { get; } = [];
 
     /// <summary>These ask the disk or the network. Tests give their own answers.</summary>
-    internal Func<string, FileItem?> Get { get; init; } = NativeFind.Get;
+    internal Func<string, FileItem?> Get { get; init; } = NativeFind.Find;
     internal Func<string, CancellationToken, List<FileItem>> List { get; init; } = NativeFind.List;
+
+    /// <summary>Finds everything that is to be read, before the work begins.</summary>
+    /// <param name="collect">Goes through one of the paths, given with its number, with ReadAhead.List for each directory.</param>
+    private protected void Count(IReadOnlyList<string> paths, Action<int, FileItem, ReadAhead> collect)
+    {
+        IsCounting = true;
+        using var ahead = new ReadAhead(List, Token);
+        FileItem?[] items = ReadAhead.Get(paths, Get, Token);
+        for (int i = 0; i < items.Length; i++)
+        {
+            string path = paths[i];
+            if (items[i] is null) Attempt(path, () => items[i] = Get(path) ?? throw new FileNotFoundException("Source not found: " + path));
+            if (items[i] is not null) Reached(path);
+        }
+        ahead.Expect(items.Where(i => i is { IsDirectory: true, IsLink: false }).Select(i => (i!.FullPath, true)));
+        for (int i = 0; i < items.Length; i++)
+            if (items[i] is { } item) collect(i, item, ahead);
+        IsCounting = false;
+    }
+
     internal Func<string, string?> Target { get; init; } = NativeFind.LinkTarget;
     internal Func<string, string?> Ask { get; init; } = WhySilent;
 

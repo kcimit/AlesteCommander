@@ -136,10 +136,14 @@ public static class ShellMenu
         }
     }
 
+    /// <summary>Tests put their own menu here. On their desktop, which nobody sees, the menus that other programs add wait for many seconds.</summary>
+    internal static Action<IReadOnlyList<string>, Func<string, bool>>? Instead { private get; set; }
+
     /// <param name="background">Menu of the directory itself (New, Paste, ...) instead of the items.</param>
     /// <param name="verb">Receives "rename" and "delete", which the caller performs itself. Return true when handled.</param>
-    public static void Show(Window owner, IReadOnlyList<string> paths, Point screen, bool background, Func<string, bool> verb)
+    public static void Show(Window owner, IReadOnlyList<string> paths, Point screen, bool background, Func<string, bool> verb, bool mayRename = true)
     {
+        if (Instead is not null) { Instead(paths, verb); return; }
         nint window = new WindowInteropHelper(owner).Handle;
         List<nint> items = [];
         nint menu = 0;
@@ -164,7 +168,7 @@ public static class ShellMenu
             var context = (IContextMenu)menuObject;
             menu = CreatePopupMenu();
             const uint canRename = 0x10, explore = 0x4;
-            Marshal.ThrowExceptionForHR(context.QueryContextMenu(menu, 0, FirstId, LastId, background ? explore : canRename | explore));
+            Marshal.ThrowExceptionForHR(context.QueryContextMenu(menu, 0, FirstId, LastId, background || !mayRename ? explore : canRename | explore));
 
             // Submenus such as "Send to" and owner drawn entries get their messages through the window.
             if (menuObject is IContextMenu3 advanced)

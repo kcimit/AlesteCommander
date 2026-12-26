@@ -63,10 +63,11 @@ public sealed class SafetyTests(UiThread ui)
     public Task Enter_after_a_new_name_uses_that_name() => ui.Run(async () =>
     {
         await using TestWindow test = await TestWindow.OpenAsync(Files);
-        var conflict = new Conflict(NativeFind.Get(test.Temp[@"left\alpha.txt"])!, NativeFind.Get(test.Temp[@"right\other.txt"])!);
+        var conflict = new Conflict(NativeFind.Get(test.Temp[@"left\alpha.txt"])!, NativeFind.Get(test.Temp[@"right\other.txt"])!, HasSize: false);
         (ConflictChoice, string?) result = default;
         await Ui.Post(() => result = ConflictDialog.Show(test.Main, conflict));
         ConflictDialog dialog = await Ui.Window<ConflictDialog>();
+        Assert.DoesNotContain(Ui.All<Button>(dialog), b => b.IsVisible && b.Content is "Overwrite if the size is different");
         TextBox name = Ui.All<TextBox>(dialog).Single();
         name.Text = "my new name.txt";
         Ui.Key(name, Key.Enter);
@@ -96,6 +97,33 @@ public sealed class SafetyTests(UiThread ui)
         KeyDown(await Ui.Window<MessageDialog>(), Key.C);
         await Ui.Until(() => result is not null, "the second answer");
         Assert.Equal(1, result);
+    });
+
+    private sealed class Several(int files) : FileOperation
+    {
+        public override string Title => "Move";
+        protected override void Execute() => SetTotals(files, 0);
+    }
+
+    [Fact]
+    public Task Administrator_rights_are_offered_but_not_taken_by_Enter() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync();
+        async Task<ErrorChoice> Answer(int files, Func<MessageDialog, Task> answer)
+        {
+            var prompts = new UiPrompts(test.Main);
+            var operation = new Several(files) { Prompts = prompts };
+            operation.Run();
+            Task<ErrorChoice> choice = Task.Run(() => prompts.OnDenied(operation, "You need administrator rights to remove this:\n\nC:\\old.rar", @"C:\old.rar"));
+            MessageDialog dialog = await Ui.Window<MessageDialog>();
+            await Ui.Shot(dialog, $"administrator-{files}");
+            await answer(dialog);
+            return await choice;
+        }
+        Assert.Equal(ErrorChoice.AsAdministrator, await Answer(1, d => Ui.Click(d, "As administrator")));
+        Assert.Equal(ErrorChoice.AllAsAdministrator, await Answer(2, d => Ui.Click(d, "All as administrator")));
+        Assert.Equal(ErrorChoice.Skip, await Answer(2, d => { Assert.True(Ui.All<Button>(d).Single(b => b.IsFocused).IsDefault); return Ui.Click(d, "Skip"); }));
+        Assert.Equal(ErrorChoice.Cancel, await Answer(1, d => { d.Close(); return Task.CompletedTask; }));
     });
 
     [Fact]
@@ -234,8 +262,8 @@ public sealed class SafetyTests(UiThread ui)
         await Ui.Until(() => Ui.Text(path) == "mine", "the saved text");
         // The own change is none of others.
         text.Text = "mine again";
-        Ui.Key(text, Key.F2);
-        Assert.Equal("mine again", File.ReadAllText(path));
+        await Ui.Post(() => Ui.Key(text, Key.F2)); // a question would block the test for good otherwise
+        await Ui.Until(() => Ui.Text(path) == "mine again", "the text that was saved again");
         editor.Close();
         await Closed<EditorWindow>();
 
@@ -244,8 +272,8 @@ public sealed class SafetyTests(UiThread ui)
         editor = await Edit(test, path);
         Assert.Equal("mine again", Text(editor).Text);
         Text(editor).Text = "late";
-        Ui.Key(Text(editor), Key.F2);
-        Assert.Equal("late", File.ReadAllText(path));
+        await Ui.Post(() => Ui.Key(Text(editor), Key.F2));
+        await Ui.Until(() => Ui.Text(path) == "late", "the text with an impossible date");
         editor.Close();
     });
 
@@ -407,6 +435,83 @@ public sealed class SafetyTests(UiThread ui)
         Assert.Contains("seconds after its window was closed", File.ReadAllText(test.Temp[@"config\errors.log"]));
         Assert.True(File.Exists(test.Temp[@"config\session.json"]));
     });
+
+    [Fact]
+    public Task Renaming_to_a_name_that_exists_offers_to_overwrite() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync(Files);
+        FilePanel panel = test.Main.Left_;
+        string alpha = test.Temp[@"left\alpha.txt"], gamma = test.Temp[@"left\gamma.txt"], left = test.Temp["left"];
+        async Task<ConflictDialog> Rename(string from, string to)
+        {
+            panel.SelectName(from);
+            await test.Press("F2");
+            panel.RenameEdit.Text = to;
+            await Ui.Post(() => Ui.Key(panel.RenameEdit, Key.Enter));
+            return await Ui.Window<ConflictDialog>();
+        }
+
+        ConflictDialog question = await Rename("alpha.txt", "gamma.txt");
+        await Ui.Shot(question, "rename-exists");
+        Assert.Equal(["Use this name", "Overwrite", "Cancel"], Ui.All<Button>(question).Select(b => b.Content).OfType<string>());
+        KeyDown(question, Key.Enter, repeated: true); // still down from the new name
+        Assert.True(question.IsVisible);
+        await Ui.Click(question, "Cancel");
+        await Closed<ConflictDialog>();
+        Assert.Equal(("alpha", "gamma"), (File.ReadAllText(alpha), File.ReadAllText(gamma)));
+
+        // Another program writes into it while the question is open.
+        question = await Rename("alpha.txt", "gamma.txt");
+        File.WriteAllText(gamma, "gamma, changed");
+        await Ui.Click(question, "Overwrite");
+        await Ui.Click(await Ui.Window<MessageDialog>(), "OK");
+        await Closed<MessageDialog>();
+        Assert.Equal(("alpha", "gamma, changed"), (File.ReadAllText(alpha), File.ReadAllText(gamma)));
+
+        File.SetAttributes(gamma, FileAttributes.ReadOnly);
+        await Ui.Click(await Rename("alpha.txt", "gamma.txt"), "Overwrite");
+        await Ui.Until(() => !File.Exists(alpha) && panel.Current?.Name == "gamma.txt" && panel.Tab.View.All(i => i.Name != "alpha.txt"), "the renamed file under the cursor");
+        Assert.Equal("alpha", File.ReadAllText(gamma));
+
+        // The other name can exist as well.
+        File.WriteAllText(alpha, "new");
+        await panel.RefreshAsync();
+        question = await Rename("gamma.txt", "alpha.txt");
+        Ui.All<TextBox>(question).Single().Text = "beta.txt";
+        await Ui.Click(question, "Use this name");
+        await Ui.Until(() => panel.Current?.Name == "beta.txt", "the other name");
+        Assert.Equal(("new", "alpha"), (File.ReadAllText(alpha), File.ReadAllText(test.Temp[@"left\beta.txt"])));
+
+        // Search results must not show the replaced file any more, nor the new one twice.
+        await panel.ShowResultsAsync([.. new[] { alpha, test.Temp[@"left\beta.txt"] }.Select(p => NativeFind.Get(p)!)], left);
+        await Ui.Post(() => _ = panel.RenameAsync(panel.Tab.View.Single(i => i.Name.EndsWith("beta.txt")), "ALPHA.txt"));
+        await Ui.Click(await Ui.Window<ConflictDialog>(), "Overwrite");
+        await Ui.Until(() => panel.Tab.View.Count(i => !i.IsParent) == 1, "one result");
+        Assert.Equal((test.Temp[@"left\ALPHA.txt"], "alpha"), (panel.Tab.View.Single(i => !i.IsParent).FullPath, File.ReadAllText(alpha)));
+
+        // Directories are not merged by a new name.
+        await panel.NavigateAsync(left);
+        await Ui.Post(() => _ = panel.RenameAsync(panel.Tab.View.Single(i => i.Name == "ALPHA.txt"), "sub"));
+        MessageDialog message = await Ui.Window<MessageDialog>();
+        Assert.Contains(Ui.All<TextBlock>(message), t => t.Text.Contains("\"sub\" already exists"));
+        await Ui.Click(message, "OK");
+        await Closed<MessageDialog>();
+    });
+
+    [Fact]
+    public void A_file_that_cannot_be_replaced_by_a_new_name_stays_as_it_was()
+    {
+        using var temp = new TempDirectory();
+        FileItem file = NativeFind.Get(temp.File("a long name.txt", "new"))!, old = NativeFind.Get(temp.File("old.txt", "old"))!;
+        File.SetAttributes(old.FullPath, FileAttributes.Hidden | FileAttributes.ReadOnly);
+        using (File.Open(old.FullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.Contains("old.txt could not be replaced", Assert.Throws<IOException>(() => RenameEngine.Rename(file, old.FullPath, old)).Message);
+        Assert.Equal(("new", "old", FileAttributes.Hidden | FileAttributes.ReadOnly), (File.ReadAllText(file.FullPath), File.ReadAllText(old.FullPath), File.GetAttributes(old.FullPath)));
+        File.SetAttributes(old.FullPath, FileAttributes.Normal);
+
+        // Its own short name is no other file. Not every drive has these names.
+        if (NativeFind.Get(temp["ALONGN~1.TXT"]) is { } itself) Assert.Throws<IOException>(() => RenameEngine.MayReplace(file, itself));
+    }
 
     [Fact]
     public Task Renamed_files_stay_in_search_results_and_under_the_cursor() => ui.Run(async () =>
@@ -591,9 +696,12 @@ public sealed class SafetyTests(UiThread ui)
         FilePanel panel = test.Main.Left_;
         await panel.NavigateAsync(test.Temp[@"left\sub"]);
         await panel.NavigateAsync(test.Temp["right"]);
+        // Such a small directory can be there before Esc is pressed.
+        panel.ListPlace = (_, _, ct) => { ct.WaitHandle.WaitOne(10000); throw new OperationCanceledException(ct); };
         Task back = panel.GoBackAsync(false);
         Assert.True(panel.CancelLoading());
         await back;
+        panel.ListPlace = NetworkPlaces.List;
         Assert.Equal((test.Temp["right"], 2), (panel.Tab.Path, panel.Tab.Back.Count));
         await panel.GoBackAsync(false);
         Assert.Equal((test.Temp[@"left\sub"], 1, 1), (panel.Tab.Path, panel.Tab.Back.Count, panel.Tab.Forward.Count));
@@ -604,7 +712,7 @@ public sealed class SafetyTests(UiThread ui)
     {
         await using TestWindow test = await TestWindow.OpenAsync(Files);
         MainWindow main = test.Main;
-        main.CommandLine.Text = "start /b cmd /c \"ping -n 6 127.0.0.1 >nul & echo late\"";
+        main.CommandLine.Text = $"start /b cmd /c \"waitfor /t 5 {TempDirectory.Nobody} >nul 2>nul & echo late\"";
         test.Key(Key.Enter);
         await Ui.Until(() => main.ConsoleStop.Visibility == Visibility.Visible, "the start of the command");
         await Ui.Until(() => main.ConsoleStop.Visibility != Visibility.Visible, "the end of the command", 3500);
@@ -755,17 +863,30 @@ public sealed class SafetyTests(UiThread ui)
             return await Ui.Window<CopyDialog>();
         }
         CopyDialog dialog = await Copy();
-        Ui.All<ComboBox>(dialog).First().SelectedIndex = 3; // skip all
+        Ui.All<ComboBox>(dialog).First().SelectedItem = "Skip all";
         await Ui.Click(dialog, "Copy");
         await Closed<CopyDialog>();
         await Ui.Until(() => test.Main.Operations.Active.Count == 0, "the end of the operation");
         Assert.Equal("alpha", Read(zip, "alpha.txt"));
 
+        dialog = await Copy();
+        Ui.All<ComboBox>(dialog).First().SelectedItem = "Overwrite if the size is different";
+        await Ui.Shot(dialog, "copy");
+        await Ui.Click(dialog, "Copy");
+        await Ui.Until(() => Read(zip, "alpha.txt") == "changed", "the longer version in the archive");
+        File.WriteAllText(test.Temp[@"left\alpha.txt"], "CHANGED");
+
         await Ui.Click(await Copy(), "Copy");
         ConflictDialog question = await Ui.Window<ConflictDialog>();
         Assert.Contains(Ui.All<TextBox>(question), t => t.Text == "alpha (2).txt");
-        await Ui.Click(question, "Overwrite");
-        await Ui.Until(() => Read(zip, "alpha.txt") == "changed", "the new version in the archive");
+        await Ui.Shot(question, "exists");
+        await Ui.Click(question, "Overwrite if the size is different");
+        await Closed<ConflictDialog>();
+        await Ui.Until(() => test.Main.Operations.Active.Count == 0, "the end of the operation");
+        Assert.Equal("changed", Read(zip, "alpha.txt"));
+        await Ui.Click(await Copy(), "Copy");
+        await Ui.Click(await Ui.Window<ConflictDialog>(), "Overwrite");
+        await Ui.Until(() => Read(zip, "alpha.txt") == "CHANGED", "the new version in the archive");
     });
 
     /// <summary>"Save as" of another program begins in the directory of the opened copy, which is deleted on exit.</summary>

@@ -1,3 +1,4 @@
+using AlesteCommander.Core.Devices;
 using AlesteCommander.Core.Files;
 
 namespace AlesteCommander.Panels;
@@ -29,6 +30,17 @@ public sealed class PanelTab
 
     public double Offset { get; set; }
 
+    private CancellationTokenSource _measuring = new();
+
+    /// <summary>Ends when the tab shows something else or is closed: nobody waits for the sizes of its directories then.</summary>
+    public CancellationToken Measuring => _measuring.Token;
+
+    public void StopMeasuring()
+    {
+        _measuring.Cancel();
+        _measuring = new();
+    }
+
     public List<string> Back { get; } = [];
     public List<string> Forward { get; } = [];
 
@@ -36,12 +48,12 @@ public sealed class PanelTab
     {
         get
         {
-            if (Listing?.Kind == LocationKind.Results) return "Search results";
+            if (Listing?.IsFound == true) return "Search results";
             if (PathUtil.IsNetwork(Path)) return Path;
-            return Places.NameOf(Path) ?? (PathUtil.IsRoot(Path) ? Path.TrimEnd('\\') : PathUtil.FileName(Path));
+            return Places.NameOf(Path) ?? (PathUtil.IsRoot(Path) && !DeviceFiles.IsPath(Path) ? Path.TrimEnd('\\') : PathUtil.FileName(Path));
         }
     }
 
     /// <summary>The path as it is shown: "Recycle Bin" and the like instead of what stands for them.</summary>
-    public string Shown => Places.NameOf(Path) ?? Path;
+    public string Shown => Places.NameOf(Path) ?? (DeviceFiles.IsPath(Path) ? Places.NameOf(Places.ThisPc) + Path[Places.ThisPc.Length..] : Path);
 }

@@ -11,6 +11,7 @@ using System.Windows.Threading;
 using AlesteCommander.Commands;
 using AlesteCommander.Controls;
 using AlesteCommander.Core.Archives;
+using AlesteCommander.Core.Devices;
 using AlesteCommander.Core.Files;
 using AlesteCommander.Core.Operations;
 using AlesteCommander.Core.Scripting;
@@ -25,9 +26,9 @@ namespace AlesteCommander;
 public partial class MainWindow : Window, IAppHost
 {
     private readonly string _temporary = Path.Combine(Path.GetTempPath(), "AlesteCommander", Environment.ProcessId.ToString());
-    private readonly DispatcherTimer _operationTimer;
+    private readonly DispatcherTimer _operationTimer, _devicesChanged;
     private readonly Dictionary<FileOperation, OperationView> _operationViews = [];
-    private int _finishedMeanwhile;
+    private readonly WaitingView _waiting = new();
     private readonly UiPrompts _prompts;
     private readonly IReadOnlyList<string> _startPaths;
     private bool _started;
@@ -41,6 +42,8 @@ public partial class MainWindow : Window, IAppHost
         _startPaths = startPaths;
         bool firstRun = store.IsFirstRun;
         Settings = store.LoadSettings();
+        LinkPhones.All = Settings.Phones;
+        LinkPhones.AddressChanged += OnPhoneMoved;
         Session = store.LoadSession();
         _prompts = new UiPrompts(this);
 
@@ -62,8 +65,11 @@ public partial class MainWindow : Window, IAppHost
 
         _operationTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(100), DispatcherPriority.Normal, (_, _) => UpdateOperations(), Dispatcher);
         _operationTimer.Stop();
+        _devicesChanged = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) => RefreshThisPc(), Dispatcher);
+        _devicesChanged.Stop();
         _quickViewDelay = new DispatcherTimer(TimeSpan.FromMilliseconds(120), DispatcherPriority.Background, (_, _) => { _quickViewDelay!.Stop(); UpdateQuickView(); }, Dispatcher);
         _quickViewDelay.Stop();
+        OperationList.Children.Add(_waiting);
         Operations.Added += operation => Dispatcher.BeginInvoke(() => Track(operation));
         Operations.Finished += operation => Dispatcher.BeginInvoke(() => OnOperationFinished(operation));
 
@@ -84,7 +90,7 @@ public partial class MainWindow : Window, IAppHost
         };
         Closing += OnClosing;
         Application.Current.SessionEnding += OnSessionEnding;
-        Closed += (_, _) => { Application.Current.SessionEnding -= OnSessionEnding; Left_.Shutdown(); Right_.Shutdown(); IconCache.Changed -= _driveIcons; NetworkDrive.ReleaseAll(); };
+        Closed += (_, _) => { LinkPhones.AddressChanged -= OnPhoneMoved; Application.Current.SessionEnding -= OnSessionEnding; _devicesChanged.Stop(); Left_.Shutdown(); Right_.Shutdown(); IconCache.Changed -= _driveIcons; NetworkDrive.ReleaseAll(); };
         Activated += (_, _) =>
         {
             if (_started && Keyboard.FocusedElement is null) Active.FocusList();
@@ -146,7 +152,8 @@ public partial class MainWindow : Window, IAppHost
         panel.DriveMenuRequested += () => PickDrive(panel);
         panel.ContextRequested += point => ShowContextMenu(panel.List.ItemAt(point) is null, panel.List.PointToScreen(point));
         panel.ErrorOccurred += ShowError;
-        panel.DriveUnlocked += root => { IconCache.ForgetDrive(root); RefreshDrives(); };
+        panel.DriveContextRequested += (root, screen) => ShowDriveMenu(panel, root, screen);
+        panel.DriveChanged += root => { IconCache.ForgetDrive(root); RefreshDrives(); };
         panel.FilesDropped += (paths, target, move) => _ = TryAsync(() => TransferAsync(paths, target, move, askFirst: true));
         panel.CurrentChanged += () => { if (panel == Active && _quickView is not null) { _quickViewDelay.Stop(); _quickViewDelay.Start(); } };
         panel.PathChanged += path => SessionState.Remember(Session.DirectoryHistory, path);
@@ -190,6 +197,7 @@ public partial class MainWindow : Window, IAppHost
     /// <summary>Takes over edited settings without a restart.</summary>
     public void ReplaceSettings(AppSettings settings)
     {
+        settings.Phones = Settings.Phones; // one can have been paired while the settings were open
         Settings = settings;
         Theme.Apply(settings);
         RegisterScripts();
@@ -272,10 +280,12 @@ public partial class MainWindow : Window, IAppHost
         var running = Operations.Active;
         if (running.Count > 0)
         {
-            if (!MessageDialog.Confirm(this, "Exit", $"{running.Count} operation(s) are still running. Cancel them and exit?", "Exit")) { e.Cancel = true; return; }
+            string question = running.Count == 1 ? "One operation is not finished yet. Stop it and exit?" : $"{running.Count} operations are not finished yet. Stop them and exit?";
+            // No "Cancel" here: it could mean the operations as well. Enter keeps them, because whoever closes the window may have forgotten them.
+            if (MessageDialog.Show(this, "Exit", question, ["Stop and exit", "Keep running"], 1) != 0) { e.Cancel = true; return; }
             foreach (FileOperation operation in running) operation.Cancel();
-            // Cancelling removes half copied files, which needs a moment.
-            Task.WaitAll(running.Select(o => o.Completion).ToArray(), 3000);
+            // Cancelling removes half copied files, which needs a moment, and more of it on a slow network.
+            Task.WaitAll(running.Select(o => o.Completion).ToArray(), 10000);
         }
         StopConsole();
         Rect bounds = RestoreBounds;
@@ -386,15 +396,17 @@ public partial class MainWindow : Window, IAppHost
         }
     }
 
-    private async void RefreshDrives()
+    /// <summary>Tests give their own answers.</summary>
+    internal Func<DriveInfo, (DriveState State, string Label)> LookAtDrive { private get; set; } = Drives.Look;
+
+    /// <summary>What was found out the last time, so that nothing flickers while the drives are asked again.</summary>
+    private readonly Dictionary<string, bool> _isAway = new(StringComparer.OrdinalIgnoreCase);
+
+    internal async void RefreshDrives()
     {
         int round = ++_driveRound;
-        var asked = Drives.All().Select(d => (d.Name, Label: AskDrive(() =>
-        {
-            try { return d.IsReady ? d.VolumeLabel : ""; }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return ""; }
-        }))).ToList();
-        Task all = Task.WhenAll(asked.Select(a => a.Label));
+        var asked = Drives.All().Select(d => (d.Name, Answer: AskDrive(() => LookAtDrive(d)))).ToList();
+        Task all = Task.WhenAll(asked.Select(a => a.Answer));
         // The buttons are there at once. The labels are only hints, and those of silent drives come later than the others.
         ShowAll();
         bool complete = await Task.WhenAny(all, Task.Delay(DrivePatience)) == all;
@@ -406,7 +418,13 @@ public partial class MainWindow : Window, IAppHost
         void ShowAll()
         {
             if (round != _driveRound) return;
-            var drives = asked.Select(a => (Root: a.Name, Label: $"{a.Name.ToLowerInvariant()}  {(a.Label.IsCompletedSuccessfully ? a.Label.Result : "")}".TrimEnd())).ToList();
+            foreach (var (name, answer) in asked.Where(a => a.Answer.IsCompletedSuccessfully))
+            {
+                bool isAway = answer.Result.State == DriveState.Away;
+                if (_isAway.TryGetValue(name, out bool was) && was != isAway) IconCache.ForgetDrive(name); // a card has its own icon
+                _isAway[name] = isAway;
+            }
+            var drives = asked.Select(a => (Root: a.Name, Label: $"{a.Name.ToLowerInvariant()}  {(a.Answer.IsCompletedSuccessfully ? Drives.Describe(a.Answer.Result.State, a.Answer.Result.Label) : "")}".TrimEnd(), IsAway: _isAway.GetValueOrDefault(a.Name))).ToList();
             Left_.ShowDrives(drives);
             Right_.ShowDrives(drives);
             // The icons arrive a moment later, those of some drives much later.
@@ -438,8 +456,19 @@ public partial class MainWindow : Window, IAppHost
     private nint OnWindowMessage(nint window, int message, nint w, nint l, ref bool handled)
     {
         const int deviceChange = 0x219, deviceArrival = 0x8000, deviceRemoved = 0x8004;
-        if (message == deviceChange && w is deviceArrival or deviceRemoved) Dispatcher.BeginInvoke(RefreshDrives);
+        if (message != deviceChange) return 0;
+        if (w is deviceArrival or deviceRemoved) Dispatcher.BeginInvoke(RefreshDrives);
+        // Of phones Windows only tells that something has changed, and that several times in a row.
+        _devicesChanged.Stop();
+        _devicesChanged.Start();
         return 0;
+    }
+
+    internal void RefreshThisPc()
+    {
+        _devicesChanged.Stop();
+        foreach (FilePanel panel in new[] { Left_, Right_ })
+            if (panel.Tab.Path == Places.ThisPc || DeviceFiles.IsPath(panel.Tab.Path)) _ = panel.RefreshAsync(isQuiet: true);
     }
 
     // ---------------------------------------------------------------- keyboard
@@ -579,7 +608,7 @@ public partial class MainWindow : Window, IAppHost
         string directory = startPath.Length > 0 ? expander.Expand("%\"0" + startPath) : Active.Context().Directory ?? "";
         try
         {
-            var process = Process.Start(new ProcessStartInfo(path, expander.Expand(parameters))
+            Process? process = OwnDotNet.Start(new ProcessStartInfo(path, expander.Expand(parameters))
             {
                 UseShellExecute = true, WorkingDirectory = Directory.Exists(directory) ? directory : "",
             });
@@ -601,10 +630,12 @@ public partial class MainWindow : Window, IAppHost
             await (item.Program is null ? RestoreAsync() : UninstallAsync());
             return;
         }
-        if (Places.IsDevice(item)) { Shell.Open("explorer.exe", item.FullPath); return; }
+        if (Places.IsForExplorer(item)) { Shell.Open("explorer.exe", item.FullPath); return; }
         if (item.IsParent || item.IsDirectory)
         {
-            await Active.NavigateAsync(item.FullPath);
+            FilePanel panel = Active;
+            // Windows does not always tell at once that a phone is gone.
+            if (!await panel.NavigateAsync(item.FullPath) && DeviceFiles.IsDevice(item.FullPath) && panel.Tab.Path == Places.ThisPc) await panel.RefreshAsync();
             return;
         }
         if (item.InnerPath is not null)
@@ -619,16 +650,34 @@ public partial class MainWindow : Window, IAppHost
 
     private const string MisreadName = "Windows cannot handle the name \"nul\" and names that end in a dot or a space. Rename the file first.";
 
-    /// <summary>Unpacks files for viewing or opening. The copies are removed when the program ends.</summary>
+    /// <summary>Unpacks files for viewing or opening, or gets them from a phone. The copies are removed when the program ends.</summary>
     private async Task<List<string>> ExtractTemporaryAsync(IReadOnlyList<FileItem> items)
     {
         Listing listing = Active.Tab.Listing!;
-        string target = Path.Combine(_temporary, Guid.NewGuid().ToString("N")[..8]);
-        var operation = new ExtractOperation(listing.ArchiveFile!, items.Select(i => i.InnerPath!).ToList(), listing.InnerPath, target) { Prompts = _prompts };
+        if (listing.Kind == LocationKind.Device) return await FetchAsync(items);
+        string target = TemporaryTarget();
+        var extract = new ExtractOperation(listing.ArchiveFile!, items.Select(i => i.InnerPath!).ToList(), listing.InnerPath, target) { Prompts = _prompts };
+        return await FillAsync(extract, target, items, i => extract.FileOf(i.InnerPath!));
+    }
+
+    private string TemporaryTarget() => Path.Combine(_temporary, Guid.NewGuid().ToString("N")[..8]);
+
+    /// <summary>Gets files from a phone or camera, also when no panel shows them.</summary>
+    private Task<List<string>> FetchAsync(IReadOnlyList<FileItem> items)
+    {
+        string target = TemporaryTarget();
+        var read = new DeviceReadOperation([.. items.Select(i => new TransferItem(i.FullPath, Path.Combine(target, DeviceReadOperation.SafeName(PathUtil.FileName(i.FullPath)))))], move: false) { Prompts = _prompts };
+        return FillAsync(read, target, items, i => read.FileOf(i.FullPath));
+    }
+
+    async Task<string?> IAppHost.FetchAsync(FileItem file) => (await FetchAsync([file])).FirstOrDefault();
+
+    private async Task<List<string>> FillAsync(FileOperation operation, string target, IReadOnlyList<FileItem> items, Func<FileItem, string?> fileOf)
+    {
         await Operations.Start(operation);
         if (Directory.Exists(target)) foreach (string file in Directory.EnumerateFiles(target, "*", SearchOption.AllDirectories)) _unpacked[file] = NativeFind.Stamp(file);
         _unpackedTo.Add(target);
-        return operation.State == OperationState.Completed ? items.Select(i => operation.FileOf(i.InnerPath!)).OfType<string>().Where(File.Exists).ToList() : [];
+        return operation.State == OperationState.Completed ? items.Select(fileOf).OfType<string>().Where(File.Exists).ToList() : [];
     }
 
     /// <summary>A file from an archive that another program has opened.</summary>
@@ -655,9 +704,10 @@ public partial class MainWindow : Window, IAppHost
     /// </summary>
     internal async Task<string?> ExtractToOpenAsync(FileItem item)
     {
-        string archive = Active.Tab.Listing!.ArchiveFile!, directory = Path.GetDirectoryName(item.InnerPath!) ?? "";
+        string? archive = Active.Tab.Listing!.ArchiveFile;
+        string directory = Path.GetDirectoryName(item.InnerPath!) ?? "";
         if (await ExtractTemporaryAsync([item]) is not [var path]) return null;
-        if (ArchivePath.IsWritable(archive) && PathUtil.FileName(path) == PathUtil.FileName(item.InnerPath!)) _copies.Add(new OpenedCopy(path, archive, directory));
+        if (archive is not null && ArchivePath.IsWritable(archive) && PathUtil.FileName(path) == PathUtil.FileName(item.InnerPath!)) _copies.Add(new OpenedCopy(path, archive, directory));
         else File.SetAttributes(path, FileAttributes.ReadOnly);
         return path;
     }
@@ -729,7 +779,7 @@ public partial class MainWindow : Window, IAppHost
     {
         var files = Strays();
         if (files.Count == 0) return true;
-        string text = $"Another program has saved {(files.Count == 1 ? "this file" : "these files")} beside one that you had opened from an archive:\n\n{string.Join("\n", files.Take(8).Select(PathUtil.FileName))}"
+        string text = $"Another program has saved {(files.Count == 1 ? "this file" : "these files")} beside one that you had opened from an archive or a phone:\n\n{string.Join("\n", files.Take(8).Select(PathUtil.FileName))}"
             + (files.Count > 8 ? $"\n… and {files.Count - 8} more" : "") + "\n\nThat directory is deleted on exit. \"Show\" opens it, so that you can move them to another place.";
         int answer = MessageDialog.Show(this, "Exit", text, ["Show", "Delete", "Cancel"]);
         if (answer == 0) _ = TryAsync(() => ((IAppHost)this).GoToAsync(Path.GetDirectoryName(files[0])!, PathUtil.FileName(files[0])));
@@ -749,36 +799,40 @@ public partial class MainWindow : Window, IAppHost
     {
         foreach (var (operation, view) in _operationViews.ToList())
         {
+            // The view of one that has ended goes only now, together with the arrival of the next one from the queue, so that the panels do not jump.
+            if (!operation.IsActive)
+            {
+                _operationViews.Remove(operation);
+                OperationList.Children.Remove(view);
+                continue;
+            }
+            if (operation.State == OperationState.Queued) continue;
             // Short operations finish without ever showing up.
-            if (view.Parent is null && view.Age > 400 && operation.IsActive) OperationList.Children.Add(view);
+            if (view.Parent is null && view.Age > 400) OperationList.Children.Insert(OperationList.Children.Count - 1, view); // before those that wait
             view.Update();
+            if (operation is DeviceWriteOperation device)
+                foreach (FilePanel panel in new[] { Left_, Right_ }) panel.RefreshDuring(device);
         }
+        _waiting.Show([.. Operations.Active.Where(o => o.IsWaiting && _operationViews.TryGetValue(o, out OperationView? view) && view.Age > 400)]);
         if (_operationViews.Count == 0) _operationTimer.Stop();
-        UpdateTaskbar();
-    }
-
-    private void UpdateTaskbar()
-    {
-        var shown = _operationViews.Where(v => v.Value.Parent is not null).Select(v => v.Key).ToList();
-        if (shown.Count == 0) _finishedMeanwhile = 0;
-        (TaskbarItemInfo.ProgressState, TaskbarItemInfo.ProgressValue) = TaskbarProgress.Of(shown, _finishedMeanwhile, _prompts.IsAsking);
+        FileOperation[] shown = [.. _operationViews.Where(v => v.Value.Parent is not null).Select(v => v.Key), .. _waiting.Operations];
+        (TaskbarItemInfo.ProgressState, TaskbarItemInfo.ProgressValue) = TaskbarProgress.Of(shown, _prompts.IsAsking);
     }
 
     private void OnOperationFinished(FileOperation operation)
     {
-        if (_operationViews.Remove(operation, out OperationView? view))
-        {
-            if (view.Parent is not null) _finishedMeanwhile++;
-            OperationList.Children.Remove(view);
-            UpdateTaskbar();
-        }
         Left_.RefreshIfShowing(operation);
         Right_.RefreshIfShowing(operation);
         if (operation.State == OperationState.Failed) ShowError($"{operation.Title}: {operation.Error?.Message}");
         // Whoever takes the archive for complete may delete the originals.
         else if (operation is PackOperation { State: OperationState.Completed, LeftOut: { Count: > 0 } left } pack)
-            ShowError($"{(left.Count == 1 ? "One file is" : $"{left.Count} files are")} not in the archive.{(pack.DeletesSources ? " Therefore no originals were deleted." : "")}\n\n"
-                + string.Join("\n", left.Take(20)) + (left.Count > 20 ? $"\n… and {left.Count - 20} more" : ""));
+            ShowError($"{(left.Count == 1 ? "One file is" : $"{left.Count} files are")} not in the archive.{(pack.DeletesSources ? " Therefore no originals were deleted." : "")}\n\n{Few(left)}");
+        else if (operation is DeviceWriteOperation { State: OperationState.Completed, LeftOut: { Count: > 0 } missing })
+            ShowError($"{(missing.Count == 1 ? "One file was" : $"{missing.Count} files were")} not copied to the device.\n\n{Few(missing)}");
+        if (operation is DeviceWriteOperation { LeftBehind: { Count: > 0 } behind })
+            ShowError($"{(behind.Count == 1 ? "A copy" : $"{behind.Count} copies")} on the device can be incomplete or damaged, and could not be deleted. Delete {(behind.Count == 1 ? "it" : "them")} there:\n\n{Few(behind)}");
+
+        static string Few(IReadOnlyCollection<string> paths) => string.Join("\n", paths.Take(20)) + (paths.Count > 20 ? $"\n… and {paths.Count - 20} more" : "");
     }
 
     private static string Describe(IReadOnlyList<string> paths) => paths.Count == 1 ? $"\"{PathUtil.FileName(paths[0])}\"" : $"{paths.Count} items";
@@ -798,10 +852,8 @@ public partial class MainWindow : Window, IAppHost
         string source = Path.GetDirectoryName(paths[0]) ?? Active.Tab.Path;
         text = text.Trim(' ', '"');
         string plain = PathUtil.Full(text.EndsWith("*.*", StringComparison.Ordinal) ? text[..^3] : text, source);
-        // The path of a zip file alone can also be the new name for a copy. It means the inside when a panel shows that, or the text ends like a directory.
-        bool shown = new[] { Active, Inactive }.Any(p => p.IsArchive && PathUtil.Same(plain, p.Tab.Path));
-        if (ArchivePath.TrySplit(plain, out string archive, out string inner)
-            && (shown || (ArchivePath.IsArchive(archive) && (plain != archive || text.EndsWith('\\') || text.EndsWith("\\*.*", StringComparison.Ordinal)))))
+        if (DeviceFiles.IsPath(paths[0]) || DeviceFiles.IsPath(plain)) return await TransferDeviceAsync(paths, text, source, plain, move, policy, queue, verify);
+        if (IsInArchive(plain, text, out string archive, out string inner))
         {
             if (!ArchivePath.IsWritable(archive)) { ShowError("Files can only be added to zip archives."); return false; }
             Unmark();
@@ -823,6 +875,35 @@ public partial class MainWindow : Window, IAppHost
             Left_.Unmark(paths);
             Right_.Unmark(paths);
         }
+    }
+
+    /// <summary>The path of a zip file alone can also be the new name for a copy. It means the inside when a panel shows that, or the text ends like a directory.</summary>
+    private bool IsInArchive(string path, string text, out string archive, out string inner) =>
+        ArchivePath.TrySplit(path, out archive, out inner)
+        && (new[] { Active, Inactive }.Any(p => p.IsArchive && PathUtil.Same(path, p.Tab.Path))
+            || (ArchivePath.IsArchive(archive) && (path != archive || text.EndsWith('\\') || text.EndsWith("\\*.*", StringComparison.Ordinal))));
+
+    /// <summary>The same with a phone or camera on one side.</summary>
+    private async Task<bool> TransferDeviceAsync(IReadOnlyList<string> paths, string text, string source, string target, bool move, ConflictChoice? policy, bool queue, bool verify)
+    {
+        bool fromDevice = DeviceFiles.IsPath(paths[0]), toDevice = DeviceFiles.IsPath(target);
+        if (fromDevice && toDevice) { ShowError("Files cannot be copied or moved from one place on a device to another. Copy them to a drive first."); return false; }
+        if (toDevice && DeviceFiles.IsDevice(target)) { ShowError("Nothing can be put beside the storages of a device. Open one of them first."); return false; }
+        if (fromDevice && IsInArchive(target, text, out _, out _)) { ShowError("Files of a device cannot be put into an archive. Copy them to a drive first."); return false; }
+        List<TransferItem> items;
+        if (fromDevice)
+        {
+            // Names on a phone can be ones that Windows cannot handle.
+            var safe = paths.Select(p => PathUtil.Combine(PathUtil.Parent(p)!, DeviceReadOperation.SafeName(PathUtil.FileName(p)))).ToList();
+            items = [.. TargetPath.Resolve(safe, text, source).Zip(paths, (item, path) => item with { Source = path })];
+        }
+        else items = await Task.Run(() => TargetPath.Resolve(paths, text, source, path => DeviceFiles.IsDirectory(path, default)));
+        Left_.Unmark(paths);
+        Right_.Unmark(paths);
+        FileOperation operation = fromDevice ? new DeviceReadOperation(items, move) { Prompts = _prompts, Policy = policy, Verify = verify }
+            : new DeviceWriteOperation(items, move) { Prompts = _prompts, Policy = policy, Verify = verify };
+        await Operations.Start(operation, queue);
+        return operation.State == OperationState.Completed;
     }
 
     // ---------------------------------------------------------------- quick view
@@ -860,7 +941,7 @@ public partial class MainWindow : Window, IAppHost
             if (closed is not null) { view.Clear($"{item.Name}    {closed}"); return; }
         }
         if (item is null || item.IsParent) view.Clear("");
-        else if (item.InnerPath is not null) view.Clear($"{item.Name}    press F3 to view files inside archives");
+        else if (item is { InnerPath: not null, IsDirectory: false }) view.Clear($"{item.Name}    press F3 to view files {(Active.Tab.Listing?.Kind == LocationKind.Device ? "of a device" : "inside archives")}");
         else if (item.Program is { } program) view.Clear($"{program.Name}\n\n{program.Details}");
         // Nobody wants to wait for the size of a whole drive or computer.
         else if (Places.IsPlace(Active.Tab.Path)) view.Clear(item.Name);
@@ -870,12 +951,13 @@ public partial class MainWindow : Window, IAppHost
             using var cancel = new CancellationTokenSource();
             _quickViewMeasure = cancel;
             var measure = Active.MeasureDirectory;
+            if (item.InnerPath is { } inner && Active.Tab.Listing?.ArchiveFile is { } archive) measure = (_, ct) => ListingService.MeasureInside(archive, [inner], ct)[inner];
             try
             {
                 var (bytes, files, directories) = await Task.Run(() => measure(item.FullPath, cancel.Token), cancel.Token);
                 if (!cancel.IsCancellationRequested && _quickView == view && Active.Current == item) view.Clear($"{item.Name}    {SizeFormat.Format(bytes)}, {files} files, {directories} directories");
             }
-            catch (OperationCanceledException) { }
+            catch (Exception e) when (e is OperationCanceledException or IOException or UnauthorizedAccessException) { }
             finally { if (_quickViewMeasure == cancel) _quickViewMeasure = null; }
         }
         else await view.OpenAsync(item.FullPath);

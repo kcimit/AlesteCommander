@@ -217,6 +217,7 @@ public class ArchiveTests
     [InlineData(ConflictChoice.Overwrite, "new", "", false)]
     [InlineData(ConflictChoice.Skip, "old", "", true)]
     [InlineData(ConflictChoice.OverwriteOlder, "old", "", true)] // it is newer in the archive
+    [InlineData(ConflictChoice.OverwriteOtherSize, "old", "", true)]
     [InlineData(ConflictChoice.RenameAll, "old", "a (3).txt", false)]
     [InlineData(ConflictChoice.Rename, "old", "other.txt", false)]
     public void Files_that_a_zip_file_holds_already_are_asked_about(ConflictChoice answer, string expected, string added, bool stays)
@@ -236,6 +237,24 @@ public class ArchiveTests
         if (added.Length > 0) Assert.Equal("new", Read(added));
         Assert.Equal((stays, false), (File.Exists(source), File.Exists(temp["b.txt"])));
         Assert.Equal(added.Length > 0 ? 4 : 3, ArchiveCatalog.Get(archive).Count);
+    }
+
+    [Fact]
+    public void Files_of_another_size_are_replaced_in_a_zip_file_and_from_it()
+    {
+        using var temp = new TempDirectory();
+        string archive = temp["a.zip"], same = temp.File(@"src\same.txt", "111"), other = temp.File(@"src\other.txt", "111");
+        Run.Ok(new PackOperation([same, other], archive, "zip", CompressionLevel.Fastest) { Prompts = new FakePrompts() });
+        File.WriteAllText(same, "222");
+        File.WriteAllText(other, "2222");
+        var prompts = new FakePrompts { ConflictAnswer = ConflictChoice.OverwriteOtherSize };
+        Run.Ok(new PackOperation([same, other], archive, "zip", CompressionLevel.Fastest) { Prompts = prompts });
+        Assert.Equal(1, prompts.Conflicts);
+        temp.File(@"x\same.txt", "333"); temp.File(@"x\other.txt", "333");
+        Run.Ok(new ExtractOperation(archive, null, "", temp["x"]) { Prompts = prompts });
+        Assert.Equal((2, "333", "2222"), (prompts.Conflicts, File.ReadAllText(temp[@"x\same.txt"]), File.ReadAllText(temp[@"x\other.txt"])));
+        Run.Ok(new ExtractOperation(archive, null, "", temp["y"]) { Prompts = prompts });
+        Assert.Equal("111", File.ReadAllText(temp[@"y\same.txt"])); // the archive has kept it
     }
 
     /// <summary>A zip file keeps times only to two seconds, so nearly every file is a little newer than its own copy in there.</summary>
@@ -443,6 +462,26 @@ public class ArchiveTests
         // Now they are those of the archive.
         Extract(delete: true);
         Assert.Equal((4, false), (prompts.Conflicts, File.Exists(archive)));
+    }
+
+    [Fact]
+    public void Directories_in_an_archive_have_sizes()
+    {
+        using var temp = new TempDirectory();
+        // Some directories have entries of their own, others not, and "src" is also the beginning of another name.
+        string archive = Zip(temp["a.zip"], ("src/", ""), ("src/one.txt", "1"), ("src/deep/er/two.txt", "22"), ("src/empty/", ""), ("Src/three.txt", "333"), ("srcs/four.txt", "4444"),
+            ("twice/x.txt", "55555"), ("twice/x.txt", "666666"), ("top.txt", "7777777"));
+        var sizes = ListingService.MeasureInside(archive, ["src", @"src\deep", @"src\empty", "Src", "srcs", "twice", "missing"], default);
+        Assert.Equal((3, 2, 3), sizes["src"]);
+        Assert.Equal((2, 1, 1), sizes[@"src\deep"]);
+        Assert.Equal((0, 0, 0), sizes[@"src\empty"]);
+        Assert.Equal((3, 1, 0), sizes["Src"]);
+        Assert.Equal((4, 1, 0), sizes["srcs"]);
+        Assert.Equal((6, 1, 0), sizes["twice"]); // the list shows only one of them as well
+        Assert.Equal((0, 0, 0), sizes["missing"]);
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => ListingService.MeasureInside(archive, ["src"], cancel.Token));
     }
 
     [Theory]

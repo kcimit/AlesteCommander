@@ -8,6 +8,9 @@
     <AssemblyTitle>Aleste Commander</AssemblyTitle>
     <TieredPGO>true</TieredPGO>
     <TieredCompilationQuickJitForLoops>true</TieredCompilationQuickJitForLoops>
+    <!-- A copy for other computers has its own .NET beside it (Publish-Portable.ps1). Without that directory the installed one is used. -->
+    <AppHostDotNetSearch>AppRelative;EnvironmentVariable;Global</AppHostDotNetSearch>
+    <AppHostRelativeDotNet>dotnet</AppHostRelativeDotNet>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\AlesteCommander.Core\AlesteCommander.Core.csproj" />

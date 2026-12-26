@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -66,6 +67,18 @@ public class PlacesTests
         Assert.StartsWith(system[..2], pc.Items.Single(i => i.FullPath == system).Name);
         Assert.Equal(@"\\", pc.Items.Single(i => i.IsParent).FullPath);
         Assert.Throws<DirectoryNotFoundException>(() => ListingService.List(@"\\<Nothing>"));
+    }
+
+    [Fact]
+    public void A_drive_tells_whether_it_can_be_opened()
+    {
+        var system = new DriveInfo(Path.GetPathRoot(Environment.SystemDirectory)!);
+        Assert.Equal((DriveState.Ready, system.VolumeLabel), Drives.Look(system));
+        char free = Enumerable.Range('A', 26).Select(c => (char)c).Last(c => Drives.Target(c) is null);
+        Assert.Equal((DriveState.Away, ""), Drives.Look(new DriveInfo(free.ToString())));
+        Assert.Equal("not available", Drives.Describe(DriveState.Away, ""));
+        Assert.Equal("locked by BitLocker", Drives.Describe(DriveState.Locked, ""));
+        Assert.True(Drives.IsLocked(NativeFind.IoError(unchecked((int)0x80310000), @"j:\")));
     }
 
     [Fact]
@@ -216,6 +229,42 @@ public class PlacesTests
         }
         finally { Registry.CurrentUser.DeleteSubKeyTree(name); }
     }
+
+    [Theory]
+    [InlineData("10.9.0.2>100.90.0.1", "Tunnel 192.168.1.9")] // through the VPN
+    [InlineData("10.9.0.2>100.90.0.1 fd00::5>fd00::9", "")] // an older direct connection is still there
+    [InlineData("192.168.1.5>192.168.1.9", "")] // direct
+    [InlineData("10.9.0.2>100.90.0.7", "")] // that is another computer
+    [InlineData("", "")]
+    public void Files_that_come_through_a_VPN_from_the_own_network_are_noticed(string connections, string expected)
+    {
+        Detour.Adapter[] adapters = [new("Tunnel", true, [(IPAddress.Parse("10.9.0.2"), 32)]), new("Ethernet", false, [(IPAddress.Parse("fd00::5"), 64), (IPAddress.Parse("192.168.1.5"), 24)])];
+        var open = connections.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(c => c.Split('>')).Select(c => (IPAddress.Parse(c[0]), IPAddress.Parse(c[1]))).ToList();
+        var asked = new List<string>();
+        string Find(params string[] near)
+        {
+            DetourFinding? found = Detour.Find("nas", adapters, open, name => { asked.Add(name); return [.. (name == "nas" ? ["100.90.0.1"] : near).Select(IPAddress.Parse)]; });
+            return found is null ? "" : $"{found.Vpn} {found.Direct}";
+        }
+        Assert.Equal(expected, Find("fd00::9", "192.168.1.9"));
+        Assert.Equal(connections.Contains("10.9.0.2"), asked.Count > 0); // without a VPN nobody is asked
+        Assert.Equal("", Find()); // not in the own network
+        Assert.Equal("", Find("192.168.7.9")); // nor there
+    }
+
+    [Fact]
+    public void Only_simple_names_of_computers_are_looked_for_in_the_own_network()
+    {
+        var asked = new List<string>();
+        Func<string, DetourFinding?> before = Detour.Source;
+        try
+        {
+            Detour.Source = name => { asked.Add(name); return null; };
+            foreach (string path in new[] { @"\\nas\media\x", @"\\server.example.com\x", @"\\192.168.1.9\x", @"\\<Recycle Bin>", @"\\", @"C:\", "" }) Detour.Of(path);
+        }
+        finally { Detour.Source = before; }
+        Assert.Equal(["nas"], asked);
+    }
 }
 
 [Collection("ui")]
@@ -224,7 +273,9 @@ public sealed class PlacesWindowTests(UiThread ui) : IDisposable
     private readonly Func<IEnumerable<string>> _folders = RecycleBin.Folders;
     private readonly Func<CancellationToken, IEnumerable<FileItem>> _source = InstalledPrograms.Source;
 
-    public void Dispose() => (RecycleBin.Folders, InstalledPrograms.Source) = (_folders, _source);
+    private readonly Func<string, DetourFinding?> _detours = Detour.Source;
+
+    public void Dispose() => (RecycleBin.Folders, InstalledPrograms.Source, Detour.Source) = (_folders, _source, _detours);
 
     private static async Task Open(TestWindow test, string path) => Assert.True(await test.Main.Left_.NavigateAsync(path));
 
@@ -235,6 +286,31 @@ public sealed class PlacesWindowTests(UiThread ui) : IDisposable
         await Ui.Click(dialog, button);
         await Ui.Until(() => !System.Windows.Application.Current.Windows.OfType<MessageDialog>().Any(), "the closed question");
     }
+
+    [Fact]
+    public Task The_panel_says_that_files_come_through_a_VPN() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync();
+        if (test.Temp.Network("") is not { } share) return; // no administrative share
+        DetourFinding? found = new("localhost", "Tailscale", IPAddress.Parse("192.168.1.9"));
+        Detour.Source = _ => found;
+        TextBlock hint = test.Main.Left_.DetourText;
+        Assert.False(hint.IsVisible);
+        await Open(test, share);
+        await Ui.Until(() => hint.IsVisible, "the hint");
+        Assert.Equal("localhost comes through Tailscale, which can be slow", hint.Text.Trim());
+        Assert.Contains("192.168.1.9", (string)hint.ToolTip);
+        Assert.False(test.Main.Right_.DetourText.IsVisible);
+        await Ui.Shot(test.Main, "detour");
+        found = null; // the user has disconnected it
+        await test.Press("Ctrl+R");
+        await Ui.Until(() => !hint.IsVisible, "the end of the hint");
+        found = new("localhost", "Tailscale", IPAddress.Parse("192.168.1.9"));
+        await test.Press("Ctrl+R");
+        await Ui.Until(() => hint.IsVisible, "the hint again");
+        await Open(test, test.Temp["left"]);
+        await Ui.Until(() => !hint.IsVisible, "no hint on a local drive");
+    });
 
     [Fact]
     public Task The_start_page_opens_places_and_the_way_back_ends_on_them() => ui.Run(async () =>
@@ -289,6 +365,105 @@ public sealed class PlacesWindowTests(UiThread ui) : IDisposable
         test.Main.Right_.SelectName("a.txt");
         await test.Press("F5");
         await Answer("OK", "cannot be put into the other panel: This PC");
+    });
+
+    [Fact]
+    public Task Drives_that_are_not_available_are_faded() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync();
+        MainWindow main = test.Main;
+        string root = Drives.All()[0].Name;
+        var (state, label) = (DriveState.Away, "");
+        main.LookAtDrive = d => d.Name == root ? (state, label) : (DriveState.Ready, "Data");
+        Button First(FilePanel panel) => panel.DriveBar.Children.OfType<Button>().First();
+        bool IsFaded(FilePanel panel) => ((StackPanel)First(panel).Content).Opacity < 1;
+        string letter = root.ToLowerInvariant();
+
+        main.RefreshDrives();
+        await Ui.Until(() => IsFaded(main.Left_) && IsFaded(main.Right_), "the faded drive");
+        Assert.Equal(letter + "  not available", First(main.Left_).ToolTip);
+        Assert.Equal(1, main.Left_.DriveBar.Children.OfType<Button>().Select(b => b.Content).OfType<StackPanel>().Count(c => c.Opacity < 1));
+        await Ui.Shot(main, "drives");
+
+        // The list of drives has it as well.
+        await test.Press("Alt+F1");
+        PickerDialog list = await Ui.Window<PickerDialog>();
+        await Ui.Until(() => Ui.All<TextBlock>(list).Any(t => t.Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.Text.Trim() == "not available")), "the drive in the list");
+        Assert.Equal(1, Ui.All<Image>(list).Count(i => i.Opacity < 1));
+        list.Close();
+
+        // Opening it shows that there is a card by now, although nothing has told so.
+        (state, label) = (DriveState.Ready, "Card");
+        main.Left_.ListPlace = (path, _, _) => new Listing(path, LocationKind.Disk, []);
+        main.Left_.OpenDrive(root);
+        await Ui.Until(() => !IsFaded(main.Left_) && !IsFaded(main.Right_), "the drive with a card");
+        await Ui.Until(() => First(main.Left_).ToolTip as string == letter + "  Card", "its name");
+
+        // And the other way round.
+        state = DriveState.Away;
+        main.Left_.ListPlace = (_, _, _) => throw new IOException("There is no card.");
+        main.Left_.OpenDrive(root);
+        await Answer("There is no card.");
+        await Ui.Until(() => IsFaded(main.Left_), "the drive without a card");
+
+        // A locked one can be opened.
+        state = DriveState.Locked;
+        await test.Press("Ctrl+R");
+        await Ui.Until(() => First(main.Left_).ToolTip as string == letter + "  locked by BitLocker", "the locked drive");
+        Assert.False(IsFaded(main.Left_));
+
+        static async Task Answer(string expected)
+        {
+            MessageDialog dialog = await Ui.Window<MessageDialog>();
+            Assert.Contains(Ui.All<TextBlock>(dialog), t => t.Text.Contains(expected));
+            await Ui.Click(dialog, "OK");
+        }
+    });
+
+    [Fact]
+    public Task The_right_button_opens_the_menu_of_a_drive() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync();
+        string root = Path.GetPathRoot(Environment.SystemDirectory)!;
+        FilePanel left = test.Main.Left_, right = test.Main.Right_;
+        var shown = new List<string>();
+        string chosen = "";
+        bool isHandled = false;
+        ShellMenu.Instead = (paths, verb) => { shown.AddRange(paths); if (chosen.Length > 0) isHandled = verb(chosen); };
+        try
+        {
+            await Ui.Until(() => right.DriveBar.Children.Count > 1, "the drives");
+            void Click()
+            {
+                Button drive = right.DriveBar.Children.OfType<Button>().First(b => (b.ToolTip as string)?.StartsWith(root, StringComparison.OrdinalIgnoreCase) == true);
+                drive.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Right) { RoutedEvent = UIElement.MouseRightButtonUpEvent });
+            }
+            Assert.True(left.IsActive);
+            Click();
+            Assert.True(right.IsActive);
+            Assert.Equal([root], shown);
+            Assert.Equal(test.Temp["right"], right.Tab.Path);
+
+            // Windows does what was chosen, but "Open" stays in this window.
+            chosen = "properties";
+            Click();
+            Assert.False(isHandled);
+            chosen = "open";
+            Click();
+            Assert.True(isHandled);
+            await Ui.Until(() => PathUtil.Same(right.Tab.Path, root), "the opened drive");
+
+            // The page with the drives has the same menu.
+            chosen = "";
+            shown.Clear();
+            test.Main.SetActive(left);
+            await Open(test, Places.ThisPc);
+            left.SelectName(left.Tab.View.Single(i => i.FullPath == root).Name);
+            await test.Main.RunCommandAsync("cm_ContextMenu");
+            Assert.Equal([root], shown);
+            Assert.Empty(System.Windows.Application.Current.Windows.OfType<MessageDialog>());
+        }
+        finally { ShellMenu.Instead = null; }
     });
 
     [Fact]
@@ -406,6 +581,53 @@ public sealed class PlacesWindowTests(UiThread ui) : IDisposable
         test.Main.Right_.NewTab(sub);
         Shows(left);
     });
+
+    [Fact]
+    public Task Phones_come_and_go_by_themselves() => ui.Run(async () =>
+    {
+        const int deviceChange = 0x219, somethingChanged = 7;
+        using var phone = new FakePhone { IsConnected = false };
+        phone.Add("DCIM/a.jpg", "a");
+        await using TestWindow test = await TestWindow.OpenAsync();
+        FilePanel panel = test.Main.Left_;
+        void Tell() { for (int i = 0; i < 3; i++) SendMessageW(new System.Windows.Interop.WindowInteropHelper(test.Main).Handle, deviceChange, somethingChanged, 0); }
+        await Open(test, Places.ThisPc);
+        Assert.DoesNotContain(phone.Own, test.LeftNames);
+        phone.IsConnected = true;
+        Tell();
+        await Ui.Until(() => test.LeftNames.Contains(phone.Own), "the phone");
+
+        // Another use of the cable gives it another address.
+        await Open(test, phone["DCIM"]);
+        phone.Mode = "4ee5";
+        phone.Add("DCIM/b.jpg", "b");
+        Tell();
+        await Ui.Until(() => test.LeftNames.Length == 2, "the same directory at the new address");
+        phone.IsConnected = false;
+        Tell();
+        await Ui.Until(() => panel.Tab.Path == Places.ThisPc && !test.LeftNames.Contains(phone.Own), "the way back when it is gone");
+
+        // Windows has not told yet that it is gone.
+        phone.IsConnected = true;
+        await panel.RefreshAsync();
+        Assert.True(panel.SelectName(phone.Own!));
+        phone.IsConnected = false;
+        await Ui.Post(() => test.Key(Key.Enter));
+        await Answer("OK", $"{phone.Own} is not connected.");
+        await Ui.Until(() => !test.LeftNames.Contains(phone.Own), "the list without it");
+    });
+
+    [Fact]
+    public void Other_entries_of_This_PC_stay_with_the_Explorer()
+    {
+        var usual = Places.ThisPcItems;
+        Places.ThisPcItems = () => Task.FromResult<List<ShellFolder.Item>>([new("Cloud", "::{11111111-2222-3333-4444-555555555555}", false), new("c", @"C:\", true)]);
+        try { Assert.Equal(["Cloud"], ListingService.List(Places.ThisPc).Items.Where(Places.IsForExplorer).Select(i => i.Name)); }
+        finally { Places.ThisPcItems = usual; }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint SendMessageW(nint window, int message, nint w, nint l);
 
     [Fact]
     public Task Shares_are_measured_but_not_whole_drives() => ui.Run(async () =>

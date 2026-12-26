@@ -1,4 +1,5 @@
 using System.IO;
+using AlesteCommander.Core.Devices;
 using Microsoft.Win32;
 
 namespace AlesteCommander.Core.Files;
@@ -47,6 +48,7 @@ public static class Places
         if (PathUtil.Same(path, RecycleBin)) return Files.RecycleBin.List(ct);
         if (PathUtil.Same(path, ThisPc)) return Page(ThisPc, LocationKind.Server, Drives().Concat(Devices()));
         if (PathUtil.Same(path, Uninstaller)) return InstalledPrograms.List(ct);
+        if (DeviceFiles.IsPath(path)) return DeviceFiles.List(path, ct);
         throw new DirectoryNotFoundException("Not found: " + path);
     }
 
@@ -86,26 +88,38 @@ public static class Places
         // A drive that has to wake up first keeps its letter without a name.
         var asked = Files.Drives.All().Select(d => (Drive: d, Label: Task.Run(() => Label(d)))).ToList();
         Task.WaitAll([.. asked.Select(a => a.Label)], Patience);
-        return asked.Select(a => Entry($"{a.Drive.Name[..2]}  {(a.Label.IsCompletedSuccessfully ? a.Label.Result : "")}".TrimEnd(), a.Drive.Name, a.Drive.Name));
+        return asked.Select(a =>
+        {
+            var (label, isAway) = a.Label.IsCompletedSuccessfully ? a.Label.Result : ("", false);
+            return new FileItem { Name = $"{a.Drive.Name[..2]}  {label}".TrimEnd(), FullPath = a.Drive.Name, Attributes = FileAttributes.Directory, Icon = a.Drive.Name, IsAway = isAway };
+        });
     }
 
-    private static string Label(DriveInfo drive)
+    private static (string Label, bool IsAway) Label(DriveInfo drive)
     {
         // The name of a network drive would have to come from the other computer.
-        if (drive.DriveType == DriveType.Network) return NetworkPlaces.TargetOf(drive.Name[..2]) ?? "Network drive";
-        string label = "";
-        try { if (drive.IsReady) label = drive.VolumeLabel; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        return label.Length > 0 ? label : drive.DriveType switch { DriveType.CDRom => "CD or DVD", DriveType.Removable => "Removable drive", _ => "Local drive" };
+        if (drive.DriveType == DriveType.Network) return (NetworkPlaces.TargetOf(drive.Name[..2]) ?? "Network drive", false);
+        var (state, label) = Files.Drives.Look(drive);
+        string kind = drive.DriveType switch { DriveType.CDRom => "CD or DVD", DriveType.Removable => "Removable drive", _ => "Local drive" };
+        return state == DriveState.Ready ? (label.Length > 0 ? label : kind, false) : ($"{kind}, {Files.Drives.Describe(state, label)}", state == DriveState.Away);
     }
 
-    /// <summary>Phones and cameras. They have no paths, only the Explorer can open them.</summary>
+    /// <summary>The number that Windows gives its picture of a phone.</summary>
+    private const string PhoneIcon = "stock:99";
+
+    /// <summary>Phones and cameras, and what else programs have put there, which only the Explorer can open.</summary>
     private static IEnumerable<FileItem> Devices()
     {
-        Task<List<ShellFolder.Item>> asked = ShellFolder.ItemsAsync(ThisPcFolder);
-        return asked.Wait(Patience) ? asked.Result.Where(i => !i.IsFile).Select(i => new FileItem { Name = i.Name, FullPath = i.Path, Icon = i.Path }) : [];
+        Task<List<ShellFolder.Item>> asked = ThisPcItems();
+        var paired = DeviceList.Of(LinkPhones.Items()).Select(d => Entry(d.Name, PathUtil.Combine(ThisPc, d.Name), PhoneIcon));
+        if (!asked.Wait(Patience)) return paired;
+        return paired.Concat(DeviceList.Of(asked.Result).Select(d => Entry(d.Name, PathUtil.Combine(ThisPc, d.Name), d.ShellPath)))
+            .Concat(asked.Result.Where(i => !i.IsFile && !DeviceList.IsOne(i)).Select(i => new FileItem { Name = i.Name, FullPath = i.Path, Icon = i.Path }));
     }
 
-    /// <summary>True for what Devices has found.</summary>
-    public static bool IsDevice(FileItem item) => item.FullPath.StartsWith("::", StringComparison.Ordinal);
+    /// <summary>What Windows shows under "This PC". Tests put their own phones here.</summary>
+    internal static Func<Task<List<ShellFolder.Item>>> ThisPcItems { get; set; } = () => ShellFolder.ItemsAsync(ThisPcFolder);
+
+    /// <summary>True for entries that have no path here.</summary>
+    public static bool IsForExplorer(FileItem item) => item.FullPath.StartsWith("::", StringComparison.Ordinal);
 }

@@ -25,6 +25,8 @@ public interface IAppHost
     Task EditFileAsync(string path);
     Task GoToAsync(string directory, string name);
     Task ShowResultsAsync(IReadOnlyList<FileItem> items, string origin);
+    /// <summary>Copies a file of a phone or camera to a temporary directory. Null when that did not work, which was told already.</summary>
+    Task<string?> FetchAsync(FileItem file);
 }
 
 /// <summary>Questions and messages. Every window has its own, so that they appear in front of it.</summary>

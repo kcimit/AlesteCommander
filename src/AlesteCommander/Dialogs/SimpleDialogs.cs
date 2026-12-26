@@ -15,7 +15,7 @@ public sealed class MessageDialog : DialogBase
 {
     private int _result = -1;
 
-    private MessageDialog(Window? owner, string title, string message, IReadOnlyList<string> buttons, int standard) : base(owner, title, 480)
+    private MessageDialog(Window? owner, string title, string message, IReadOnlyList<string> buttons, int standard) : base(owner, title, buttons.Count > 5 ? 700 : 480)
     {
         var controls = buttons.Select((text, i) => Ui.Button(text, () => { _result = i; Close(); }, i == standard)).ToArray();
         foreach (Button button in controls) button.MinWidth = buttons.Count > 3 ? 70 : 88;
@@ -128,15 +128,13 @@ public sealed class CopyDialog : DialogBase
     private CopyDialog(Window owner, bool move, string subject, string target, bool verify) : base(owner, move ? "Move" : "Copy", 680)
     {
         TextBox edit = Ui.Edit(target);
-        ComboBox policy = Ui.Combo(["Ask when files exist", "Overwrite all", "Overwrite older", "Skip all", "Rename automatically"]);
+        (string Text, ConflictChoice? Choice)[] policies = [("Ask when files exist", null), ("Overwrite all", ConflictChoice.OverwriteAll), ("Overwrite older", ConflictChoice.OverwriteOlder),
+            ("Overwrite if the size is different", ConflictChoice.OverwriteOtherSize), ("Skip all", ConflictChoice.SkipAll), ("Rename automatically", ConflictChoice.RenameAll)];
+        ComboBox policy = Ui.Combo(policies.Select(p => p.Text));
         CheckBox check = Ui.Check("Verify: read the copies back and compare them", verify);
         void Accept(bool queue)
         {
-            ConflictChoice? choice = policy.SelectedIndex switch
-            {
-                1 => ConflictChoice.OverwriteAll, 2 => ConflictChoice.OverwriteOlder, 3 => ConflictChoice.SkipAll, 4 => ConflictChoice.RenameAll, _ => null,
-            };
-            _result = new Result(edit.Text, choice, queue, check.IsChecked == true);
+            _result = new Result(edit.Text, policies[policy.SelectedIndex].Choice, queue, check.IsChecked == true);
             Close();
         }
         SetBody(Ui.Stack(Ui.Text($"{(move ? "Move" : "Copy")} {subject} to:", 14).Margin(0, 0, 0, 8), edit, policy.Margin(0, 10, 0, 0), check.Margin(0, 8, 0, 0),
@@ -232,7 +230,7 @@ public sealed class ConflictDialog : DialogBase
 {
     private (ConflictChoice, string?) _result = (ConflictChoice.Cancel, null);
 
-    private ConflictDialog(Window? owner, Conflict conflict) : base(owner, "File exists", 720)
+    private ConflictDialog(Window? owner, Conflict conflict, bool isOnly) : base(owner, "File exists", 720)
     {
         static string Describe(FileItem item) => $"{SizeFormat.FormatExact(item.Length)} bytes,  {Theme.Current.Settings.Behavior.DateText(item)}";
         static string Age(FileItem item, FileItem other) => item.ModifiedUtcTicks > other.ModifiedUtcTicks ? "   (newer)" : item.ModifiedUtcTicks == other.ModifiedUtcTicks ? "   (same date)" : "";
@@ -241,10 +239,13 @@ public sealed class ConflictDialog : DialogBase
 
         var buttons = new WrapPanel { Margin = new Thickness(-8, 10, 0, 0) };
         Button overwrite = Choice("Overwrite", ConflictChoice.Overwrite, true);
-        foreach (Button button in new[]
+        Button size = Choice("Overwrite if the size is different", ConflictChoice.OverwriteOtherSize);
+        if (!conflict.HasSize) size.Visibility = Visibility.Collapsed;
+        Button cancel = Choice("Cancel", ConflictChoice.Cancel);
+        foreach (Button button in isOnly ? [overwrite, cancel] : new[]
                  {
-                     overwrite, Choice("Overwrite all", ConflictChoice.OverwriteAll), Choice("Overwrite older", ConflictChoice.OverwriteOlder),
-                     Choice("Skip", ConflictChoice.Skip), Choice("Skip all", ConflictChoice.SkipAll), Choice("Rename all", ConflictChoice.RenameAll), Choice("Cancel", ConflictChoice.Cancel),
+                     overwrite, Choice("Overwrite all", ConflictChoice.OverwriteAll), Choice("Overwrite older", ConflictChoice.OverwriteOlder), size,
+                     Choice("Skip", ConflictChoice.Skip), Choice("Skip all", ConflictChoice.SkipAll), Choice("Rename all", ConflictChoice.RenameAll), cancel,
                  })
         {
             button.MinWidth = 78;
@@ -266,6 +267,9 @@ public sealed class ConflictDialog : DialogBase
             Close();
         };
 
+        // The question can come while Enter is still held down from before, such as after a new name. That must not overwrite anything.
+        PreviewKeyDown += (_, e) => { if (e.IsRepeat && (e.Key == Key.Enter || (e.Key == Key.Space && !name.IsKeyboardFocused))) e.Handled = true; };
+
         TextBlock note = Ui.Text(conflict.Note ?? "");
         note.Foreground = Brushes.Orange;
         if (conflict.Note is null) note.Visibility = Visibility.Collapsed;
@@ -278,9 +282,10 @@ public sealed class ConflictDialog : DialogBase
         Loaded += (_, _) => overwrite.Focus();
     }
 
-    public static (ConflictChoice, string?) Show(Window? owner, Conflict conflict)
+    /// <param name="isOnly">There are no other files, so nothing to skip and nothing to decide for all.</param>
+    public static (ConflictChoice Choice, string? NewName) Show(Window? owner, Conflict conflict, bool isOnly = false)
     {
-        var dialog = new ConflictDialog(owner, conflict);
+        var dialog = new ConflictDialog(owner, conflict, isOnly);
         dialog.ShowDialog();
         return dialog._result;
     }

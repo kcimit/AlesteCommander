@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using AlesteCommander.Core.Files;
@@ -7,16 +9,63 @@ using AlesteCommander.Core.Scripting;
 using AlesteCommander.Core.Search;
 using AlesteCommander.Core.Settings;
 using AlesteCommander.Core.Sync;
+using AlesteCommander.Native;
 
 namespace AlesteCommander.Tests;
 
 public class ToolTests
 {
+    /// <summary>The two programs that are known by a checksum have other names here.</summary>
+    [ModuleInitializer]
+    internal static void MakeUpNames()
+    {
+        Func<string, string> real = AppSettings.KeyOf;
+        AppSettings.KeyOf = name => name switch { "mysetrenamer" => "97FCA65646390D8C", "my4khelper" => "C1AC6A02A9035C59", _ => real(name) };
+    }
+
     private static async Task<string[]> Find(SearchQuery query)
     {
         var engine = new SearchEngine(query);
         await engine.RunAsync(default);
         return engine.Results.Select(r => r.Name).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    [Fact]
+    public void Helpers_of_a_portable_copy_use_its_own_NET()
+    {
+        using var temp = new TempDirectory();
+        string helper = temp.File(@"Programs\Tool\Tool.exe"), plain = temp.File(@"Programs\Plain\Plain.exe"), elsewhere = temp.File(@"Other\Other.exe"), old = temp.File(@"Programs\Old\Old.exe"), broken = temp.File(@"Programs\Broken\Broken.exe");
+        byte[] real = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "AlesteCommander.exe"));
+        foreach (string program in new[] { helper, plain, elsewhere }) File.WriteAllBytes(program, real);
+        int machine = BitConverter.ToInt32(real, 0x3C) + 4;
+        (real[machine], real[machine + 1]) = (0x4C, 0x01); // now it says that it has 32 bits
+        File.WriteAllBytes(old, real);
+        foreach (string program in new[] { helper, elsewhere, old, broken }) File.WriteAllText(Path.ChangeExtension(program, ".runtimeconfig.json"), "{}");
+        string? Root(string program, string verb = "")
+        {
+            ProcessStartInfo start = OwnDotNet.Prepare(new ProcessStartInfo(program) { UseShellExecute = true, Verb = verb }, temp.Path);
+            Assert.Equal(start.UseShellExecute, !start.Environment.TryGetValue("DOTNET_ROOT", out string? root) || root != temp["dotnet"]);
+            return start.UseShellExecute ? null : root;
+        }
+        Assert.Null(Root(helper)); // this copy has none
+        Directory.CreateDirectory(temp["dotnet"]);
+        Assert.Equal(temp["dotnet"], Root(helper));
+        Assert.Equal(temp["dotnet"], Root(temp[@"Other\..\programs\tool\TOOL.EXE"]));
+        Assert.Null(Root(helper, "runas")); // Windows gives such a program nothing
+        Assert.Null(Root(plain));
+        Assert.Null(Root(elsewhere));
+        Assert.Null(Root("notepad.exe"));
+        Assert.Null(Root(old)); // only the .NET for 64 bits came along
+        Assert.Null(Root(broken));
+
+        // Without the shell, Windows starts no program that needs an administrator, and does not ask either.
+        var starts = new List<ProcessStartInfo>();
+        Process? Refuse(ProcessStartInfo start) { starts.Add(start); return start.UseShellExecute ? null : throw new System.ComponentModel.Win32Exception(740); }
+        var wanted = new ProcessStartInfo(helper, "-x") { UseShellExecute = true, WorkingDirectory = temp.Path };
+        OwnDotNet.Start(wanted, temp.Path, Refuse);
+        Assert.Equal([false, true], starts.Select(s => s.UseShellExecute));
+        Assert.All(starts, s => Assert.Equal((helper, "-x", temp.Path), (s.FileName, s.Arguments, s.WorkingDirectory)));
+        Assert.Throws<System.ComponentModel.Win32Exception>(() => OwnDotNet.Start(wanted, temp.Path, _ => throw new System.ComponentModel.Win32Exception(2)));
     }
 
     [Fact]
@@ -170,7 +219,103 @@ public class ToolTests
         Assert.Equal(2, done.Count);
         Assert.Equal(("B", "A"), (File.ReadAllText(temp["a.txt"]), File.ReadAllText(temp["b.txt"])));
         Assert.Equal(["Already exists", "Invalid name"], RenameEngine.Validate([a, b], ["c.txt", "x?.txt"]).Select(r => r.Error));
+        Assert.Equal([null, "Name too long"], RenameEngine.Validate([a, b], [new string('d', 255), new string('d', 256)]).Select(r => r.Error));
         Assert.All(RenameEngine.Validate([a, b], ["z", "Z"]), r => Assert.Equal("Duplicate name", r.Error));
+    }
+
+    /// <summary>Makes files whose contents are their names, renames them, and tells which file has which name then.</summary>
+    /// <param name="fails">Tells for each step whether it fails.</param>
+    private static (string Files, List<(string From, string To)> Done, List<string> Errors) Renamed(TempDirectory temp, string[] names, string[] targets, Func<string, string, bool>? fails = null)
+    {
+        foreach (string name in names) temp.File(name, name);
+        var (done, errors) = RenameEngine.Execute(RenameEngine.Validate([.. names.Select(n => Item(temp[n]))], targets), (from, to) =>
+        {
+            if (fails?.Invoke(Path.GetFileName(from), Path.GetFileName(to)) == true) throw new IOException("Lost");
+            File.Move(from, to);
+        });
+        return (Files(temp), done, errors);
+    }
+
+    private static string Files(TempDirectory temp) => string.Join(" ", Directory.GetFiles(temp.Path).Order().Select(f => $"{Path.GetFileName(f)}={File.ReadAllText(f)}"));
+
+    [Theory]
+    [InlineData("1 2 3", "2 3 4")]
+    [InlineData("3 1 2", "4 2 3")]
+    [InlineData("2 3 1", "3 4 2")]
+    public void A_chain_of_names_stops_at_a_file_that_cannot_be_renamed(string names, string targets)
+    {
+        using (var temp = new TempDirectory())
+        {
+            var (files, done, errors) = Renamed(temp, names.Split(' '), targets.Split(' '), (_, to) => to.StartsWith('~')); // no temporary name is needed
+            Assert.Equal(("2=1 3=2 4=3", 3, 0), (files, done.Count, errors.Count));
+            Assert.Empty(RenameEngine.Undo(done).Errors);
+            Assert.Equal("1=1 2=2 3=3", Files(temp));
+        }
+        using (var temp = new TempDirectory())
+        {
+            var (files, done, errors) = Renamed(temp, names.Split(' '), targets.Split(' '), (from, _) => from == "3");
+            Assert.Equal(("1=1 2=2 3=3", 0), (files, done.Count));
+            Assert.Equal(["3 → 4: Lost", "2 → 3: Not renamed, because \"3\" keeps its name.", "1 → 2: Not renamed, because \"2\" keeps its name."], errors);
+        }
+        using (var temp = new TempDirectory())
+        {
+            var (files, done, errors) = Renamed(temp, names.Split(' '), targets.Split(' '), (from, _) => from == "2"); // the end of the chain is not concerned
+            Assert.Equal(("1=1 2=2 4=3", 1, 2), (files, done.Count, errors.Count));
+        }
+    }
+
+    [Fact]
+    public void Files_that_change_places_do_so_together_or_not_at_all()
+    {
+        string[] names = ["a", "b", "c", "x"], targets = ["b", "c", "a", "y"];
+        using (var temp = new TempDirectory())
+        {
+            var (files, done, errors) = Renamed(temp, names, targets);
+            Assert.Equal(("a=c b=a c=b y=x", 4, 0), (files, done.Count, errors.Count));
+            Assert.Empty(RenameEngine.Undo(done).Errors);
+            Assert.Equal("a=a b=b c=c x=x", Files(temp));
+        }
+        // Whichever step fails, also the last one, everything goes back, and other files are not concerned.
+        foreach (string failing in new[] { "a", "b", "c", "~" })
+        {
+            using var temp = new TempDirectory();
+            bool isFirst = true;
+            var (files, done, errors) = Renamed(temp, names, targets, (from, to) => from.StartsWith(failing) && isFirst && !(isFirst = false));
+            Assert.Equal(("a=a b=b c=c y=x", 1, 3), (files, done.Count, errors.Count));
+            string failed = failing == "~" ? "a" : failing;
+            Assert.StartsWith($"{failed} → {targets[Array.IndexOf(names, failed)]}: Lost", errors[0]);
+            Assert.All(errors.Skip(1), e => Assert.EndsWith($"Not renamed, because \"{failed}\" keeps its name.", e));
+        }
+        // The connection is lost in the middle and only comes back later: what kept a wrong name is told, and can be undone.
+        using (var temp = new TempDirectory())
+        {
+            int steps = 0;
+            var (files, done, errors) = Renamed(temp, names, targets, (_, _) => ++steps > 2);
+            Assert.Matches("^~[0-9a-f]{12}=a a=c b=b x=x$", files);
+            Assert.Equal(2, done.Count);
+            Assert.Contains(errors, e => e.StartsWith('~') && e.EndsWith(" → a: Lost"));
+            Assert.Empty(RenameEngine.Undo(done).Errors);
+            Assert.Equal("a=a b=b c=c x=x", Files(temp));
+        }
+        using (var temp = new TempDirectory())
+        {
+            string l = new('l', 251), m = new('m', 251);
+            var (_, done, errors) = Renamed(temp, [l + ".txt", m + ".txt"], [m + ".txt", l + ".txt"]);
+            Assert.Equal((2, 0), (done.Count, errors.Count));
+            Assert.Equal(m + ".txt", File.ReadAllText(temp[l + ".txt"]));
+        }
+    }
+
+    [Fact]
+    public void A_directory_is_renamed_after_what_lies_in_it()
+    {
+        using var temp = new TempDirectory();
+        temp.File(@"sub\f", "old");
+        temp.File(@"other\f", "other");
+        FileItem[] items = [Item(temp["other"]), Item(temp["sub"]), Item(temp[@"sub\f"])];
+        var (done, errors) = RenameEngine.Execute(RenameEngine.Validate(items, ["sub", "sub2", "g"])); // "sub" is another directory in the end
+        Assert.Empty(errors);
+        Assert.Equal((3, "old", "other"), (done.Count, File.ReadAllText(temp[@"sub2\g"]), File.ReadAllText(temp[@"sub\f"])));
     }
 
     [Fact]
@@ -305,6 +450,17 @@ public class ToolTests
     public void Loose_names(string marked, string candidate, bool expected) =>
         Assert.Equal(expected ? candidate : "", Matches(MatchMode.Loose, [Item(marked, 1)], [Item(candidate, 2)]));
 
+    [Theory]
+    [InlineData("IMG_1.jpg", "IMG_1.CR3", true)]
+    [InlineData("IMG_1.jpg", "IMG_1", true)]
+    [InlineData("IMG_1.jpg", "IMG_10.CR3", false)]
+    [InlineData("IMG_1.jpg", "IMG_1_2.jpg", false)]
+    [InlineData("movie.2021.mkv", "movie.2021.srt", true)] // only the last extension
+    [InlineData("movie.2021.mkv", "movie.2022.srt", false)]
+    [InlineData(".gitignore", ".editorconfig", false)] // these have no extension
+    public void Exact_names_except_the_extension(string marked, string candidate, bool expected) =>
+        Assert.Equal(expected ? candidate : "", Matches(MatchMode.ExactBase, [Item(marked, 1)], [Item(candidate, 2)]));
+
     [Fact]
     public void Content_is_compared_and_not_only_the_size()
     {
@@ -356,16 +512,20 @@ public class ToolTests
         var settings = new AppSettings { Toolbar = [new ToolbarItem { Kind = ToolbarKind.Menu, Items = [new ToolbarItem { Kind = ToolbarKind.Script, Target = "compareNames", Parameters = "%Ds", Icon = "x.ico" },
                 new ToolbarItem { Kind = ToolbarKind.Command, Target = "cm_CompareNames", Icon = @"%COMMANDER_PATH%\plugins\lua\Compare by similar names.ico" }] }, new ToolbarItem { Kind = ToolbarKind.Script, Target = "other" },
             new ToolbarItem { Kind = ToolbarKind.Program, Target = @"%COMMANDER_PATH%\Programs\UnzipFromList\UnzipFromList.exe", Parameters = "%LU", StartPath = @"c:\x", Hint = "unzip", Icon = @"%COMMANDER_PATH%\Programs\UnzipFromList\UnzipFromList.exe" },
-            new ToolbarItem { Kind = ToolbarKind.Program, Target = @"c:\y\MySetRenamer.exe", Parameters = "\"%p\"", Icon = @"c:\y\mysr.ico" },
+            new ToolbarItem { Kind = ToolbarKind.Program, Target = @"c:\y\MySetRenamer.exe", Parameters = "\"%p\"", Icon = @"c:\y\nasr.ico" },
             new ToolbarItem { Kind = ToolbarKind.Program, Target = @"c:\y\MySetRenamer.exe", Parameters = "%L", Icon = @"c:\y\pad.ico" },
-            new ToolbarItem { Kind = ToolbarKind.Program, Target = @"c:\y\My4kHelper.exe" }] };
+            new ToolbarItem { Kind = ToolbarKind.Program, Target = @"c:\y\My4kHelper.exe" }, new ToolbarItem { Kind = ToolbarKind.Program, Target = @"c:\y\AssetRenamer.exe", Parameters = "%L" },
+            new ToolbarItem { Kind = ToolbarKind.Command, Target = "cm_RenameSets", Icon = @"c:\y\usr.ico" }] };
         new SettingsStore(temp.Path).Save(settings);
         List<ToolbarItem> loaded = new SettingsStore(temp.Path).LoadSettings().Toolbar;
         ToolbarItem button = loaded[0].Items[0];
         Assert.Equal((ToolbarKind.Command, "cm_CompareNames", "", "x.ico"), (button.Kind, button.Target, button.Parameters, button.Icon));
         Assert.Equal((ToolbarKind.Script, "other"), (loaded[1].Kind, loaded[1].Target));
         Assert.Equal((ToolbarKind.Command, "cm_UnzipEach", "", "", "unzip"), (loaded[2].Kind, loaded[2].Target, loaded[2].Parameters, loaded[2].StartPath, loaded[2].Hint));
-        Assert.Equal(["cm_RenameSets", "cm_PadNumbers", "cm_DownloadedSet"], loaded.Skip(3).Select(b => b.Target));
+        Assert.Equal(["cm_RenameSets", "cm_PadNumbers", "cm_DownloadedSet"], loaded.Skip(3).Take(3).Select(b => b.Target));
+        // What only looks like one of them is left alone.
+        Assert.Equal((ToolbarKind.Program, @"c:\y\AssetRenamer.exe", "%L"), (loaded[6].Kind, loaded[6].Target, loaded[6].Parameters));
+        Assert.Equal(@"c:\y\usr.ico", loaded[7].Icon);
         // Their icons do not need the folders of the programs any more, nor that of the plugins of Double Commander.
         List<ToolbarItem> known = [.. loaded.Skip(2).Take(3), loaded[0].Items[1]];
         Assert.Equal(["UnzipEach", "RenameSets", "PadNumbers", "CompareNames"], known.Select(b => b.Icon.Replace(@"%COMMANDER_PATH%\Icons\", "").Replace(".ico", "")));

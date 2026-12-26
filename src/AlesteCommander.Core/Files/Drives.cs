@@ -3,6 +3,9 @@ using System.Runtime.InteropServices;
 
 namespace AlesteCommander.Core.Files;
 
+/// <summary>Away is a card reader without a card, or a share whose computer does not answer.</summary>
+public enum DriveState { Ready, Locked, Away }
+
 /// <summary>The drives of this PC, as the lists show them.</summary>
 public static partial class Drives
 {
@@ -17,6 +20,23 @@ public static partial class Drives
 
     /// <summary>Leaves out the letters that the program itself has given to network directories.</summary>
     public static DriveInfo[] All() => DriveInfo.GetDrives().Where(d => Target(d.Name[0])?.StartsWith(OwnTarget, StringComparison.Ordinal) != true).ToArray();
+
+    /// <summary>FVE_E_LOCKED_VOLUME of BitLocker, plain or inside of a Win32 error code.</summary>
+    public static bool IsLocked(Exception e) => (uint)e.HResult is 0x80310000 or 0x80370000;
+
+    /// <summary>
+    /// Whether a drive can be opened, and its name. Can take a minute, when it is on another computer. Only asks through .NET, which keeps Windows from asking for a disk
+    /// in a window of its own.
+    /// </summary>
+    public static (DriveState State, string Label) Look(DriveInfo drive)
+    {
+        try { return (DriveState.Ready, drive.VolumeLabel); }
+        catch (IOException e) when (IsLocked(e)) { return (DriveState.Locked, ""); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return (drive.IsReady ? DriveState.Ready : DriveState.Away, ""); }
+    }
+
+    /// <summary>What to say about a drive instead of its name.</summary>
+    public static string Describe(DriveState state, string label) => state switch { DriveState.Locked => "locked by BitLocker", DriveState.Away => "not available", _ => label };
 
     /// <summary>Where a letter leads, as the kernel of Windows writes it. Null when it is free.</summary>
     public static string? Target(char letter)

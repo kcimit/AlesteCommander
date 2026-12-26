@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
+using AlesteCommander.Core.Operations;
 using AlesteCommander.Core.Settings;
 using AlesteCommander.Dialogs;
 using AlesteCommander.Native;
@@ -16,6 +17,13 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // The helper of another process of the program: no window, no settings.
+        if (e.Args is [Administrator.Argument, var pipe])
+        {
+            Administrator.Serve(pipe);
+            Shutdown();
+            return;
+        }
         DispatcherUnhandledException += OnUnhandled;
         TaskScheduler.UnobservedTaskException += (_, args) => args.SetObserved();
         DarkMode.EnableForMenus();

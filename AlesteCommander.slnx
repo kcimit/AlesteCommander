@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="src/AlesteCommander.Core/AlesteCommander.Core.csproj" />
+  <Project Path="src/AlesteLink.Core/AlesteLink.Core.csproj" />
   <Project Path="src/AlesteCommander/AlesteCommander.csproj" />
   <Project Path="tests/AlesteCommander.Tests/AlesteCommander.Tests.csproj" />
 </Solution>

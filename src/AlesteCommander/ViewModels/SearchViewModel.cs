@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
+using AlesteCommander.Core.Devices;
 using AlesteCommander.Core.Files;
 using AlesteCommander.Core.Search;
 using AlesteCommander.Core.Settings;
@@ -27,8 +28,8 @@ public sealed class SearchViewModel : ObservableObject
         (_host, _dialogs, Path) = (host, dialogs, path);
         StartCommand = new RelayCommand(() => IsRunning ? StopAsync() : SearchAsync());
         GoToCommand = new RelayCommand(GoToAsync);
-        ViewCommand = new RelayCommand(View);
-        EditCommand = new RelayCommand(() => Current is { Item.IsDirectory: false } hit ? _host.EditFileAsync(hit.Item.FullPath) : Task.CompletedTask);
+        ViewCommand = new RelayCommand(ViewAsync);
+        EditCommand = new RelayCommand(EditAsync);
         ShowInPanelCommand = new RelayCommand(ShowInPanelAsync);
         SaveTemplateCommand = new RelayCommand(SaveTemplate);
         DeleteTemplateCommand = new RelayCommand(DeleteTemplate);
@@ -212,7 +213,7 @@ public sealed class SearchViewModel : ObservableObject
     {
         BehaviorSettings format = _host.Settings.Behavior;
         for (int i = 0; i < 1500 && engine.Results.TryDequeue(out FileItem? item); i++)
-            Hits.Add(new SearchHit(item, item.Name, System.IO.Path.GetDirectoryName(item.FullPath) ?? "", format.SizeText(item), format.DateText(item)));
+            Hits.Add(new SearchHit(item, item.Name, (DeviceFiles.IsPath(item.FullPath) ? PathUtil.Parent(item.FullPath) : System.IO.Path.GetDirectoryName(item.FullPath)) ?? "", format.SizeText(item), format.DateText(item)));
         Status = $"{Hits.Count:N0} found, {engine.Scanned:N0} checked   {engine.CurrentDirectory}";
     }
 
@@ -223,9 +224,23 @@ public sealed class SearchViewModel : ObservableObject
         await _host.GoToAsync(hit.Directory, hit.Name);
     }
 
-    private void View()
+    private Task EditAsync()
+    {
+        if (Current is not { Item.IsDirectory: false } hit) return Task.CompletedTask;
+        if (!DeviceFiles.IsPath(hit.Item.FullPath)) return _host.EditFileAsync(hit.Item.FullPath);
+        _dialogs.Message(Title, "Files on phones and cameras cannot be edited. Copy the file to a drive first.");
+        return Task.CompletedTask;
+    }
+
+    private async Task ViewAsync()
     {
         if (Current is not { Item.IsDirectory: false } hit) return;
+        if (DeviceFiles.IsPath(hit.Item.FullPath))
+        {
+            // Only this one, because each has to be copied first.
+            if (await _host.FetchAsync(hit.Item) is { } copy) _dialogs.View([copy], 0);
+            return;
+        }
         var files = Hits.Where(h => !h.Item.IsDirectory).Select(h => h.Item.FullPath).ToList();
         _dialogs.View(files, files.IndexOf(hit.Item.FullPath));
     }

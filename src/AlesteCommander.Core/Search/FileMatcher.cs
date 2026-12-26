@@ -4,7 +4,7 @@ using AlesteCommander.Core.Sync;
 
 namespace AlesteCommander.Core.Search;
 
-public enum MatchMode { Loose, Exact, Size, Content }
+public enum MatchMode { Loose, Exact, ExactBase, Size, Content }
 
 /// <summary>
 /// Finds the files that have a counterpart among others. Follows CompareNames.exe, a helper program for Double Commander,
@@ -29,7 +29,8 @@ public static class FileMatcher
         var files = sources.Where(s => !s.IsDirectory).ToList();
         Func<FileItem, bool> isMatch = mode switch
         {
-            MatchMode.Exact => Exact(files),
+            MatchMode.Exact => Exact(files, f => f.Name),
+            MatchMode.ExactBase => Exact(files, f => f.BaseName),
             MatchMode.Size => Size(files),
             MatchMode.Content => Content(files, ct),
             _ => Loose(files),
@@ -69,10 +70,10 @@ public static class FileMatcher
         };
     }
 
-    private static Func<FileItem, bool> Exact(List<FileItem> files)
+    private static Func<FileItem, bool> Exact(List<FileItem> files, Func<FileItem, string> name)
     {
-        var names = files.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
-        return candidate => names.Contains(candidate.Name);
+        var names = files.Select(name).ToHashSet(StringComparer.Ordinal);
+        return candidate => names.Contains(name(candidate));
     }
 
     private static Func<FileItem, bool> Size(List<FileItem> files)

@@ -5,7 +5,8 @@ using System.Windows.Media;
 
 namespace AlesteCommander.Dialogs;
 
-public sealed record PickerItem(string Title, string Detail = "", string Right = "", object? Value = null, Func<FrameworkElement>? Icon = null);
+/// <param name="Hidden">Is found as well, but not shown.</param>
+public sealed record PickerItem(string Title, string Detail = "", string Right = "", object? Value = null, Func<FrameworkElement>? Icon = null, string Hidden = "");
 
 /// <summary>
 /// A list that filters while you type. Serves the command palette, drives, histories, favorites and tabs,
@@ -76,7 +77,7 @@ public sealed class PickerDialog : DialogBase
         string[] words = _edit.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         IEnumerable<PickerItem> found = _items;
         if (words.Length > 0)
-            found = _items.Where(i => words.All(w => (i.Title + " " + i.Detail + " " + i.Right).Contains(w, StringComparison.CurrentCultureIgnoreCase)))
+            found = _items.Where(i => words.All(w => (i.Title + " " + i.Detail + " " + i.Right + " " + i.Hidden).Contains(w, StringComparison.CurrentCultureIgnoreCase)))
                 .OrderBy(i => i.Title.StartsWith(words[0], StringComparison.CurrentCultureIgnoreCase) ? 0 : i.Title.Contains(words[0], StringComparison.CurrentCultureIgnoreCase) ? 1 : 2);
         _list.ItemsSource = found.Take(400).Select(Row).ToList();
         _list.SelectedIndex = Math.Clamp(selected, 0, Math.Max(0, _list.Items.Count - 1));

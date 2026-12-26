@@ -58,6 +58,8 @@ public static partial class IconCache
     private static string TypeOf(FileItem item) => item.IsDirectory ? "folder" : "file." + item.Extension;
 
     private const string Special = "icon ";
+    /// <summary>Before the number of one of the pictures that Windows has for kinds of things.</summary>
+    private const string Stock = "stock:";
 
     private static ImageSource? GetSpecial(string source)
     {
@@ -72,6 +74,11 @@ public static partial class IconCache
     /// <summary>A name of the shell such as "shell:RecycleBinFolder", or what a program gives as its icon, such as "C:\x\x.exe,0".</summary>
     private static ImageSource? LoadSpecial(string source)
     {
+        if (source.StartsWith(Stock, StringComparison.Ordinal))
+        {
+            var picture = new StockIconInfo { Size = Marshal.SizeOf<StockIconInfo>() };
+            return SHGetStockIconInfo(int.Parse(source[Stock.Length..]), SysIconIndex, ref picture) == 0 ? FromSystemList(picture.Index) : null;
+        }
         if (source.StartsWith("shell:", StringComparison.Ordinal) || source.StartsWith("::", StringComparison.Ordinal))
         {
             if (SHParseDisplayName(source, 0, out nint item, 0, out _) != 0) return null;
@@ -175,6 +182,18 @@ public static partial class IconCache
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string DisplayName;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string TypeName;
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StockIconInfo
+    {
+        public int Size;
+        public nint Icon;
+        public int Index, Number;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Path;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHGetStockIconInfo(int id, uint flags, ref StockIconInfo info);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern nint SHGetFileInfoW(string path, uint attributes, ref ShFileInfo info, int size, uint flags);

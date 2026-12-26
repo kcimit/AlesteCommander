@@ -79,6 +79,7 @@ public sealed class PackOperation(IReadOnlyList<string> sources, string archive,
     public static readonly string[] Formats = ["zip", "7z", "tar.gz", "tar.xz", "tar.zst", "tar"];
 
     public override string Title => "Pack";
+    public override string Subject => PathUtil.FileName(archive);
 
     public bool DeletesSources => deleteSources;
 
@@ -101,12 +102,7 @@ public sealed class PackOperation(IReadOnlyList<string> sources, string archive,
         if (deleteSources && sources.FirstOrDefault(s => PathUtil.IsInside(archive, s)) is { } around)
             throw new IOException($"The archive would lie in \"{PathUtil.FileName(around)}\", which is deleted after packing. Choose another place for it, or keep the files.");
         var entries = new List<Entry>();
-        foreach (string source in sources.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            FileItem? item = null;
-            if (Attempt(source, () => item = Get(source) ?? throw new FileNotFoundException("Source not found: " + source)))
-                Collect(item!, directory.Length == 0 ? UniqueName(item!) : directory + "\\" + UniqueName(item!), entries);
-        }
+        Count([.. sources.Distinct(StringComparer.OrdinalIgnoreCase)], (_, item, ahead) => Collect(item, directory.Length == 0 ? UniqueName(item) : directory + "\\" + UniqueName(item), entries, ahead));
         ICollection<FileItem> left = LeaveOutLinks(entries.Select(e => e.Item));
         entries.RemoveAll(e => left.Contains(e.Item));
         if (format == "zip" && NativeFind.Get(archive) is { Length: > 0 })
@@ -193,12 +189,13 @@ public sealed class PackOperation(IReadOnlyList<string> sources, string archive,
             if (_conflictForAll is not { } choice)
             {
                 (choice, typed) = Prompts.OnConflict(this, new Conflict(entry.Item, existing, FreeName: PathUtil.FileName(free)));
-                if (choice is ConflictChoice.OverwriteAll or ConflictChoice.SkipAll or ConflictChoice.OverwriteOlder or ConflictChoice.RenameAll) _conflictForAll = choice;
+                if (choice.IsForAll()) _conflictForAll = choice;
             }
             switch (choice)
             {
                 case ConflictChoice.Overwrite or ConflictChoice.OverwriteAll: return name;
                 case ConflictChoice.OverwriteOlder: return existing.ModifiedUtcTicks < entry.Item.ModifiedUtcTicks ? name : null;
+                case ConflictChoice.OverwriteOtherSize: return existing.Length != entry.Item.Length ? name : null;
                 case ConflictChoice.Skip or ConflictChoice.SkipAll: return null;
                 case ConflictChoice.Cancel: throw new OperationCanceledException();
                 case ConflictChoice.Rename when !string.IsNullOrWhiteSpace(typed):
@@ -239,7 +236,7 @@ public sealed class PackOperation(IReadOnlyList<string> sources, string archive,
         EndFile();
     }
 
-    private void Collect(FileItem item, string name, List<Entry> entries)
+    private void Collect(FileItem item, string name, List<Entry> entries, ReadAhead ahead)
     {
         Checkpoint();
         CurrentFile = item.FullPath;
@@ -251,10 +248,11 @@ public sealed class PackOperation(IReadOnlyList<string> sources, string archive,
             return;
         }
         entries.Add(new Entry(item, name));
+        AddTotals(1, item.IsDirectory ? 0 : item.Length);
         if (!item.IsDirectory) return;
         List<FileItem> children = [];
-        if (Attempt(item.FullPath, () => children = List(item.FullPath, Token)))
-            foreach (FileItem child in children) Collect(child, name + "\\" + child.Name, entries);
+        if (Attempt(item.FullPath, () => children = ahead.List(item.FullPath)))
+            foreach (FileItem child in children) Collect(child, name + "\\" + child.Name, entries, ahead);
     }
 
     private void PackZip(List<Entry> entries)
@@ -383,6 +381,7 @@ public sealed class ExtractOperation(string archive, IReadOnlyList<string>? sele
     private string? Target => target is null ? null : PathUtil.Extended(target);
 
     public override string Title => target is null ? "Test archive" : "Extract";
+    public override string Subject => PathUtil.FileName(archive);
 
     public bool OverwriteAll { init { if (value) _conflictForAll = ConflictChoice.OverwriteAll; } }
 
@@ -584,13 +583,12 @@ public sealed class ExtractOperation(string archive, IReadOnlyList<string>? sele
     /// <summary>Data goes to a temporary name first, so a wrong password or a damaged archive never destroys an existing file.</summary>
     private bool Write(ArchiveEntry entry, LibArchive.DataReader read, string path, byte[] buffer)
     {
-        string temporary = path + ".~tmp";
+        string temporary = TransferOperation.TemporaryIn(Path.GetDirectoryName(path)!);
         FileStream? output = null;
         if (!Attempt(path, () =>
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.Delete(temporary); // a link that has this name would lead elsewhere
-            output = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.Read, 1);
+            output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1);
         })) return false;
         try
         {
@@ -605,7 +603,7 @@ public sealed class ExtractOperation(string archive, IReadOnlyList<string>? sele
         }
         finally
         {
-            File.Delete(temporary);
+            if (!TransferOperation.Discard(temporary)) Leftovers.RemoveLater([(temporary, null)]);
         }
     }
 
@@ -635,14 +633,14 @@ public sealed class ExtractOperation(string archive, IReadOnlyList<string>? sele
             ConflictChoice choice;
             // The archive does not hold the numbered name, so nobody who wants its files overwritten thinks of this one. It can be a file of the user,
             // unless an earlier extraction has written it.
-            bool isOther = path != plain && !IsFrom(entry, existing) && _conflictForAll is ConflictChoice.OverwriteAll or ConflictChoice.OverwriteOlder;
+            bool isOther = path != plain && !IsFrom(entry, existing) && _conflictForAll?.MayOverwriteOthers() == true;
             if ((isOther ? _numberedForAll : _conflictForAll) is { } all) choice = all;
             else
             {
                 var source = new FileItem { Name = PathUtil.FileName(entry.Path), FullPath = archive + "\\" + entry.Path, Length = entry.Size, ModifiedUtcTicks = entry.ModifiedUtc.Ticks };
                 (choice, newName) = Prompts.OnConflict(this, new Conflict(source, existing));
             }
-            if (choice is ConflictChoice.OverwriteAll or ConflictChoice.SkipAll or ConflictChoice.OverwriteOlder or ConflictChoice.RenameAll)
+            if (choice.IsForAll())
             {
                 if (isOther) _numberedForAll = choice; else _conflictForAll = choice;
             }
@@ -650,6 +648,7 @@ public sealed class ExtractOperation(string archive, IReadOnlyList<string>? sele
             {
                 case ConflictChoice.Overwrite or ConflictChoice.OverwriteAll: return true;
                 case ConflictChoice.OverwriteOlder: return existing.ModifiedUtcTicks < entry.ModifiedUtc.Ticks;
+                case ConflictChoice.OverwriteOtherSize: return existing.Length != entry.Size;
                 case ConflictChoice.Skip or ConflictChoice.SkipAll: return false;
                 case ConflictChoice.Cancel: throw new OperationCanceledException();
                 case ConflictChoice.Rename when !string.IsNullOrWhiteSpace(newName):

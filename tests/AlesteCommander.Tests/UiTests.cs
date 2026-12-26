@@ -117,12 +117,45 @@ public sealed class UiTests(UiThread ui)
     {
         private readonly System.Collections.Concurrent.BlockingCollection<Action> _steps = [];
         public override string Title => "Steps";
+        public override string Subject => Name;
+        public string Name { get; init; } = "";
         protected override void Execute() { foreach (Action step in _steps.GetConsumingEnumerable(Token)) { step(); Checkpoint(); } }
+        public void Count(int files, long bytes) => _steps.Add(() => { IsCounting = true; AddTotals(files, bytes); CurrentFile = @"W:\Music"; });
+        public void Lose() => _steps.Add(() => { Reached(@"\\server\share"); Attempt(@"W:\Music", () => throw FileCopy.Failure(64, @"W:\Music")); });
+        public void Counted() => _steps.Add(() => IsCounting = false);
         public void Total(int files) => _steps.Add(() => SetTotals(files, 0));
         public void Files(int count) => _steps.Add(() => EndFile(count));
+        public void Bytes(long done, long total) => _steps.Add(() => { SetTotals(1, total); BeginFile("x", total); ReportFile(done); });
+        public void File(string path, long done, long size) => _steps.Add(() => { BeginFile(path, size); ReportFile(done); });
+        public void Data(int files, long total) => _steps.Add(() => SetTotals(files, total));
+        public void EndOfFile() => _steps.Add(() => EndFile());
         public void Ask() => _steps.Add(() => Prompts.OnError(this, "Problem", @"c:\x"));
         public void End() => _steps.CompleteAdding();
     }
+
+    [Fact]
+    public Task Closing_asks_before_it_stops_operations() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync();
+        Steps first = new() { Prompts = new FakePrompts() }, second = new() { Prompts = new FakePrompts() };
+        _ = test.Main.Operations.Start(first, queued: true);
+        await Ui.Post(test.Main.Close);
+        MessageDialog question = await Ui.Window<MessageDialog>();
+        Assert.Contains(Ui.All<TextBlock>(question), t => t.Text.StartsWith("One operation is"));
+        Assert.Equal("Keep running", Ui.All<Button>(question).Single(b => b.IsDefault).Content);
+        await Ui.Click(question, "Keep running");
+        await Ui.Until(() => !question.IsVisible, "the end of the question");
+        Assert.True(test.Main.IsVisible && first.State == OperationState.Running);
+
+        _ = test.Main.Operations.Start(second, queued: true); // waits for the first one
+        await Ui.Post(test.Main.Close);
+        question = await Ui.Window<MessageDialog>();
+        Assert.Contains(Ui.All<TextBlock>(question), t => t.Text.StartsWith("2 operations are"));
+        await Ui.Shot(question, "closing");
+        await Ui.Click(question, "Stop and exit");
+        await Ui.Until(() => !test.Main.IsVisible, "the end of the program");
+        Assert.Equal((OperationState.Cancelled, OperationState.Cancelled), (first.State, second.State));
+    });
 
     [Fact]
     public Task The_taskbar_shows_the_progress_of_operations() => ui.Run(async () =>
@@ -150,18 +183,143 @@ public sealed class UiTests(UiThread ui)
         await Ui.Click(question, "Skip");
         await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, 0.25);
 
-        // Two together, and no step back when the first one ends.
+        // Two together. When the first one ends, only the other one counts, as in the window.
         Task both = test.Main.Operations.Start(second);
         second.Total(2);
         await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, 0.125);
         first.End();
         await done;
-        await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, 0.5);
+        await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, 0);
         second.Files(1);
-        await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, 0.75);
+        await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, 0.5);
         second.End();
         await both;
         await Shows(System.Windows.Shell.TaskbarItemProgressState.None, 0);
+
+        // With data, a small copy counts less than a large one, and deleting beside them does not count.
+        Steps large = new() { Prompts = prompts }, small = new() { Prompts = prompts }, deleting = new() { Prompts = prompts }, waiting = new() { Prompts = prompts };
+        Task all = Task.WhenAll(new[] { large, small, deleting }.Select(o => test.Main.Operations.Start(o)));
+        large.Bytes(100, 900);
+        small.Bytes(80, 100);
+        deleting.Total(4);
+        await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, 0.18);
+        Task last = test.Main.Operations.Start(waiting); // nobody knows yet how much that will be
+        await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, (100 / 900.0 + 0.8) / 4);
+        foreach (Steps one in new[] { small, deleting, waiting }) one.End();
+        await last;
+        await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, 100 / 900.0);
+        large.End();
+        await all;
+
+        // What is only counted so far says nothing about the progress.
+        Steps counting = new() { Prompts = prompts };
+        done = test.Main.Operations.Start(counting);
+        counting.Count(1200, 3 << 20);
+        counting.Count(34, 1 << 20);
+        await Shows(System.Windows.Shell.TaskbarItemProgressState.Indeterminate, 0);
+        string[] Texts() => [.. Ui.All<OperationView>(test.Main).SelectMany(v => Ui.All<TextBlock>(v)).Select(t => t.Text)];
+        await Ui.Until(() => Texts().Contains("1 234 files   4.0 M"), "the count instead of " + string.Join(" | ", Texts()));
+        Assert.Contains("Steps (counting)", Texts());
+        Assert.Contains("Music", Texts());
+        await Ui.Shot(test.Main, "counting");
+        counting.Counted();
+        await Ui.Until(() => Texts().Any(t => t.StartsWith("0/1234   0 of 4.0 M")), "the progress");
+        await Shows(System.Windows.Shell.TaskbarItemProgressState.Normal, 0);
+        counting.Lose();
+        await Ui.Until(() => Texts().Contains("Steps (connection lost, retry 1 of 10)"), "the retry");
+        counting.Cancel();
+        await done;
+    });
+
+    [Fact]
+    public Task Operations_stand_side_by_side_with_a_bar_for_the_file_and_one_for_all() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync();
+        test.Main.Width = 1100;
+        var prompts = new FakePrompts();
+        Steps copy = new() { Prompts = prompts }, delete = new() { Prompts = prompts }, third = new() { Prompts = prompts };
+        Task copying = test.Main.Operations.Start(copy);
+        copy.Data(4, 4000);
+        copy.File(@"W:\Music\first.mp3", 1000, 1000);
+        copy.EndOfFile();
+        string name = string.Concat(Enumerable.Repeat("A very long name ", 12)) + ".mp3";
+        copy.File(@"W:\Music\" + name, 500, 2000);
+        OperationView[] Views() => [.. Ui.All<OperationView>(test.Main)];
+        ProgressBar[] Bars(OperationView view) => [.. Ui.All<ProgressBar>(view).Where(b => b.Visibility == Visibility.Visible)];
+        string[] Texts(OperationView view) => [.. Ui.All<TextBlock>(view).Select(t => t.Text)];
+        await Ui.Until(() => Views() is [var view] && Bars(view) is [{ Value: 0.25 }, { Value: 0.375 }], "both bars");
+        test.Main.UpdateLayout();
+        Assert.Equal((600, true), (Views()[0].ActualWidth, new[] { "Steps", name, "25 %", "38 %" }.All(Texts(Views()[0]).Contains)));
+        Assert.Equal(@"W:\Music\" + name, Ui.All<TextBlock>(Views()[0]).Single(t => t.Text == name).ToolTip);
+
+        // Where no data are handled, one bar says everything.
+        Task deleting = test.Main.Operations.Start(delete), waiting = test.Main.Operations.Start(third);
+        delete.Total(4);
+        delete.File(@"C:\a.txt", 0, 0);
+        delete.EndOfFile();
+        third.Data(2, 500);
+        third.File(@"C:\b.txt", 100, 400);
+        await Ui.Until(() => Views() is [_, var second, var last] && Bars(second) is [{ Value: 0.25 }] && Bars(last) is [{ Value: 0.25 }, { Value: 0.2 }], "the others");
+
+        // The speed, and how long it still takes.
+        const long all = 3L << 30;
+        Steps moving = new() { Prompts = prompts };
+        Task moved = test.Main.Operations.Start(moving);
+        moving.Data(347, all);
+        for (int i = 1; i <= 12; i++)
+        {
+            moving.File(@"W:\Music\a.mp3", (long)i << 20, 28 << 20);
+            await Task.Delay(100);
+        }
+        await Ui.Until(() => Texts(Views()[^1]).Any(t => System.Text.RegularExpressions.Regex.IsMatch(t, @"^0/347   [\d.]+ M of 3\.0 G   [\d.]+ M/s   [\d:]+ left$")), "the speed instead of " + string.Join(" | ", Texts(Views()[^1])));
+        await Ui.Shot(test.Main, "operations");
+        moving.End();
+        await moved;
+        await Ui.Until(() => Views().Length == 3, "the end of it");
+        (double X, double Y)[] Places() { test.Main.UpdateLayout(); return [.. Views().Select(v => v.TranslatePoint(new Point(), test.Main.OperationList)).Select(p => (Math.Round(p.X), Math.Round(p.Y)))]; } // the scale of the screen gives fractions
+        Assert.True(Places() is [(2, 1), (2, > 50 and var y2), (2, var y3)] && y3 > y2, string.Join(" ", Places()));
+        test.Main.Width = 1400;
+        await Ui.Until(() => Places() is [(2, 1), (606, 1), (2, > 50)], "two beside each other");
+        foreach (Steps one in new[] { copy, delete, third }) one.End();
+        await Task.WhenAll(copying, deleting, waiting);
+        await Ui.Until(() => Views().Length == 0, "the empty place");
+    });
+
+    [Fact]
+    public Task Waiting_operations_share_one_field() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync();
+        Steps[] all = [.. new[] { "a.zip", "b.zip", "c.zip", "d.zip", "e.zip" }.Select(n => new Steps { Prompts = new FakePrompts(), Name = n })];
+        Task[] ends = [.. all.Select(o => test.Main.Operations.Start(o, queued: true))];
+        all[0].Total(4);
+        WaitingView waiting = Ui.All<WaitingView>(test.Main).Single();
+        string[] Texts() => [.. Ui.All<TextBlock>(waiting).Where(t => t.IsVisible).Select(t => t.Text).Where(t => t.Any(char.IsAsciiLetter))];
+        Button[] Buttons(string hint) => [.. Ui.All<Button>(waiting).Where(b => b.IsVisible && b.ToolTip is string text && text == hint)];
+        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        await Ui.Until(() => Texts() is ["4 waiting", "Next: Steps b.zip"] && Ui.All<OperationView>(test.Main).Count() == 1, "the field instead of " + string.Join(" | ", Texts()));
+        test.Main.UpdateLayout();
+        Assert.Same(waiting, test.Main.OperationList.Children[^1]);
+        await Ui.Shot(test.Main, "waiting");
+
+        // Each can be cancelled alone, and is gone at once, although its turn comes later.
+        Click(Buttons("Show each of them").Single());
+        await Ui.Until(() => Texts() is ["4 waiting", "Steps b.zip", "Steps c.zip", "Steps d.zip", "Steps e.zip"], "the list");
+        await Ui.Shot(test.Main, "waiting-list");
+        Click(Buttons("Cancel")[1]);
+        await Ui.Until(() => Texts() is ["3 waiting", "Steps b.zip", "Steps d.zip", "Steps e.zip"], "the shorter list");
+        Assert.Equal([all[0], all[1], all[3], all[4]], test.Main.Operations.Active);
+
+        // The next one gets a field of its own when its turn comes.
+        all[0].End();
+        await ends[0];
+        await Ui.Until(() => Texts() is ["2 waiting", "Steps d.zip", "Steps e.zip"] && Ui.All<OperationView>(test.Main).Count() == 1, "the second one");
+        Click(Buttons("Cancel all that wait").Single());
+        await Ui.Until(() => !waiting.IsVisible, "the end of the waiting ones");
+        Assert.Equal(OperationState.Running, all[1].State);
+        all[1].End();
+        await Task.WhenAll(ends);
+        Assert.Equal([OperationState.Completed, OperationState.Completed, OperationState.Cancelled, OperationState.Cancelled, OperationState.Cancelled], all.Select(o => o.State));
+        await Ui.Until(() => !Ui.All<OperationView>(test.Main).Any() && test.Main.TaskbarItemInfo.ProgressState == System.Windows.Shell.TaskbarItemProgressState.None, "the empty place");
     });
 
     [Fact]
@@ -430,6 +588,102 @@ public sealed class UiTests(UiThread ui)
     });
 
     [Fact]
+    public Task Sizes_of_directories_in_archives_are_calculated() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync(temp =>
+        {
+            using ZipArchive zip = ZipFile.Open(temp[@"left\pack.zip"], ZipArchiveMode.Create);
+            foreach (var (name, size) in new[] { ("in/a/x.bin", 700), ("in/b/y.bin", 300), ("in/b/deep/z.bin", 200), ("in/c.txt", 5) })
+                using (Stream entry = zip.CreateEntry(name).Open()) entry.Write(new byte[size]);
+        });
+        FilePanel panel = test.Main.Left_;
+        string Sizes() => string.Join(' ', panel.Tab.View.Where(i => i.IsDirectory && !i.IsParent).Select(test.Main.Settings.Behavior.SizeText));
+        await panel.NavigateAsync(test.Temp[@"left\pack.zip\in"]);
+        Assert.Equal("<DIR> <DIR>", Sizes());
+        panel.SelectName("b");
+        test.Key(Key.Space);
+        await Ui.Until(() => Sizes() == "<DIR> 500", "the size of the marked directory");
+        Assert.StartsWith("Selected: 500 ", panel.Status.Text);
+        await panel.RefreshAsync();
+        Assert.Equal("<DIR> 500", Sizes());
+        await test.Main.RunCommandAsync("cm_CountDirContent");
+        Assert.Equal("700 500", Sizes());
+
+        panel.Mark(_ => true, true, includeDirectories: true);
+        await Ui.Post(() => _ = test.Main.RunCommandAsync("cm_CalculateSpace"));
+        MessageDialog answer = await Ui.Window<MessageDialog>();
+        Assert.Contains(Ui.All<TextBlock>(answer), t => t.Text.Contains($"({SizeFormat.FormatExact(1205)} bytes)"));
+        Assert.Contains(Ui.All<TextBlock>(answer), t => t.Text.Contains("4 files, 3 directories"));
+        answer.Close();
+
+        // F3 and the quick view tell it as well.
+        await panel.NavigateAsync(test.Temp[@"left\pack.zip"]);
+        await test.Press("Ctrl+Q");
+        panel.SelectName("in");
+        await Ui.Until(() => Ui.All<TextBlock>(test.Main).Any(t => t.Text.Contains("4 files, 3 directories")), "the quick view");
+        await test.Press("Ctrl+Q");
+        await test.Main.RunCommandAsync("cm_View");
+        await Ui.Until(() => Sizes().StartsWith("1"), "the size with F3");
+
+        // An archive that is gone leaves no calculation without end behind.
+        await panel.NavigateAsync(test.Temp[@"left\pack.zip\in"]);
+        File.Delete(test.Temp[@"left\pack.zip"]);
+        await Ui.Post(() => _ = test.Main.RunCommandAsync("cm_CountDirContent"));
+        (await Ui.Window<MessageDialog>()).Close();
+        Assert.Equal("<DIR> <DIR>", Sizes());
+    });
+
+    [Fact]
+    public Task Another_directory_ends_the_calculation_of_sizes() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync(temp => { temp.Dir(@"left\a"); temp.Dir(@"left\b"); });
+        FilePanel panel = test.Main.Left_;
+        var measured = new List<(string Name, CancellationToken Token)>();
+        panel.MeasureDirectory = (path, ct) =>
+        {
+            lock (measured) measured.Add((Path.GetFileName(path), ct));
+            ct.WaitHandle.WaitOne(10000);
+            ct.ThrowIfCancellationRequested();
+            return default;
+        };
+        string Sizes() => string.Join(' ', panel.Tab.View.Where(i => i.IsDirectory && !i.IsParent).Select(test.Main.Settings.Behavior.SizeText));
+
+        panel.SelectName("a");
+        Task space = panel.ToggleWithSizeAsync(moveDown: false), all = test.Main.RunCommandAsync("cm_CountDirContent");
+        await Ui.Until(() => measured.Count == 2, "both to begin");
+        await panel.RefreshAsync();
+        await Ui.Post(() => _ = panel.NavigateAsync(test.Temp["missing"]));
+        (await Ui.Window<MessageDialog>()).Close();
+        Assert.Equal(test.Temp["left"], panel.Tab.Path);
+        Assert.All(measured, m => Assert.False(m.Token.IsCancellationRequested)); // still shown
+        await panel.NavigateAsync(test.Temp["right"]);
+        Assert.All(measured, m => Assert.True(m.Token.IsCancellationRequested));
+        await Task.WhenAll(space, all).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(["a", "a"], measured.Select(m => m.Name)); // the next one does not begin
+        await panel.GoBackAsync(forward: false);
+        Assert.Equal("<DIR> <DIR>", Sizes());
+
+        // Nobody is told half a size.
+        panel.Mark(_ => true, true, includeDirectories: true);
+        all = test.Main.RunCommandAsync("cm_CalculateSpace");
+        await Ui.Until(() => measured.Count == 3, "the occupied space");
+        await panel.NavigateAsync(test.Temp["right"]);
+        await all.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // The same when the tab is closed, but not when another one is only in front.
+        panel.NewTab(test.Temp["left"]);
+        await Ui.Until(() => Sizes() == "<DIR> <DIR>", "the new tab");
+        PanelTab tab = panel.Tab;
+        all = test.Main.RunCommandAsync("cm_CountDirContent");
+        await Ui.Until(() => measured.Count == 4, "the calculation in the new tab");
+        panel.SwitchTo(panel.Tabs[0]);
+        Assert.False(measured[3].Token.IsCancellationRequested);
+        panel.CloseTab(tab);
+        await all.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(measured[3].Token.IsCancellationRequested);
+    });
+
+    [Fact]
     public Task A_refresh_keeps_the_order_by_calculated_size() => ui.Run(async () =>
     {
         await using TestWindow test = await TestWindow.OpenAsync(temp => { foreach (var (name, size) in new[] { ("a", 10), ("b", 3000), ("c", 200) }) temp.File($@"left\{name}\x.bin", new string('x', size)); });
@@ -682,6 +936,22 @@ public sealed class UiTests(UiThread ui)
     });
 
     [Fact]
+    public Task An_order_chosen_while_a_drive_still_loads_counts() => ui.Run(async () =>
+    {
+        await using TestWindow test = await TestWindow.OpenAsync(Files);
+        FilePanel panel = test.Main.Left_;
+        panel.SortBy(SortField.Date);
+        using var answer = new ManualResetEventSlim();
+        FileItem Entry(string name, int day) => new() { Name = name, FullPath = @"Q:\" + name, Attributes = FileAttributes.Directory, ModifiedUtcTicks = new DateTime(2026, 1, day).Ticks };
+        panel.ListPlace = (path, _, _) => { answer.Wait(5000); return new Listing(path, LocationKind.Disk, [Entry("b", 3), Entry("a", 1), Entry("c", 2)]); };
+        Task opened = panel.NavigateAsync(@"Q:\");
+        panel.SortBy(SortField.Name);
+        answer.Set();
+        await opened;
+        Assert.Equal(["a", "b", "c"], test.LeftNames);
+    });
+
+    [Fact]
     public Task Command_line_and_scripts() => ui.Run(async () =>
     {
         await using TestWindow test = await TestWindow.OpenAsync(temp =>
@@ -787,7 +1057,7 @@ public sealed class UiTests(UiThread ui)
     {
         await using var test = new TestWindow();
         Files(test.Temp);
-        foreach (string name in new[] { "alpha.txt", "alpha_2.txt", "zeta.txt" }) test.Temp.File(@"right\" + name, name);
+        foreach (string name in new[] { "alpha.txt", "alpha.jpg", "alpha_2.txt", "zeta.txt" }) test.Temp.File(@"right\" + name, name);
         var store = new SettingsStore(test.Temp["config"]);
         store.Save(AppSettings.CreateDefault());
         await test.ShowAsync(store, [test.Temp["left"], test.Temp["right"]]);
@@ -800,13 +1070,15 @@ public sealed class UiTests(UiThread ui)
         RadioButton Choice(string text) => Ui.All<RadioButton>(window).First(r => (string)r.Content == text);
         bool Says(string text) => Ui.All<TextBlock>(window).Any(t => t.Text == text);
         Assert.True(Choice("Exact").IsChecked);
-        await Ui.Until(() => Says("1 of 4 in the other panel"), "the exact match");
-        Choice("Loose").IsChecked = true;
-        await Ui.Until(() => Says("2 of 4 in the other panel"), "the loose matches");
+        await Ui.Until(() => Says("1 of 5 in the other panel"), "the exact match");
+        Choice("Exact except extension").IsChecked = true;
+        await Ui.Until(() => Says("2 of 5 in the other panel"), "the match with another extension");
         await Ui.Shot(window, "compare-names");
+        Choice("Loose").IsChecked = true;
+        await Ui.Until(() => Says("3 of 5 in the other panel"), "the loose matches");
         await Ui.Click(window, "Mark");
         await Ui.Until(() => main.Active == main.Right_, "the other panel");
-        Assert.Equal("alpha.txt alpha_2.txt", Marked(main.Right_));
+        Assert.Equal("alpha.jpg alpha.txt alpha_2.txt", Marked(main.Right_));
         Assert.Equal("", Marked(main.Left_));
     });
 

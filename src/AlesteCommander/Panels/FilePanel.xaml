@@ -25,7 +25,10 @@
             </Grid.ColumnDefinitions>
             <Button x:Name="DriveButton" Style="{StaticResource Ac.FlatButton}" Padding="4,2" VerticalAlignment="Center" ToolTip="Drives" />
             <StackPanel Grid.Column="1" Margin="6,0" VerticalAlignment="Center">
-                <TextBlock x:Name="SpaceText" HorizontalAlignment="Center" FontSize="11.5" Text=" " />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                    <TextBlock x:Name="SpaceText" FontSize="11.5" Text=" " />
+                    <TextBlock x:Name="DetourText" FontSize="11.5" Foreground="#F4A259" Visibility="Collapsed" />
+                </StackPanel>
                 <controls:SpaceGauge x:Name="Gauge" Height="7" />
             </StackPanel>
         </Grid>

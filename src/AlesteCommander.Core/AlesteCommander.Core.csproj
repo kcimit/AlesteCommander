@@ -3,6 +3,9 @@
     <EmbeddedResource Include="Scripting\bootstrap.ps1" LogicalName="bootstrap.ps1" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\AlesteLink.Core\AlesteLink.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="AlesteCommander.Tests" />
   </ItemGroup>
 </Project>

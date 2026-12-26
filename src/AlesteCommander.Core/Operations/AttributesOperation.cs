@@ -51,17 +51,9 @@ public sealed partial class AttributesOperation(IReadOnlyList<string> paths, Att
 
     protected override void Execute()
     {
-        foreach (string path in paths)
-        {
-            CurrentFile = path;
-            Touch(Path.GetDirectoryName(path));
-            if (change.Recursive && NativeFind.Get(path) is { IsDirectory: true, IsLink: false })
-            {
-                var (_, files, directories) = ListingService.Measure(path, Token);
-                AddTotals(files + directories + 1, 0);
-            }
-            else AddTotals(1, 0);
-        }
+        foreach (string path in paths) Touch(Path.GetDirectoryName(path));
+        if (change.Recursive) CountTrees(paths, withBytes: false);
+        else SetTotals(paths.Count, 0);
         foreach (string path in paths)
         {
             FileItem? item = null;

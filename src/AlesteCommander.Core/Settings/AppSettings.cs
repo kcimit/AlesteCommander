@@ -1,6 +1,9 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AlesteCommander.Core.Devices;
 using AlesteCommander.Core.Files;
 using AlesteCommander.Core.Operations;
 using AlesteCommander.Core.Rename;
@@ -178,15 +181,23 @@ public sealed class AppSettings
     public List<HighlightRule> Highlights { get; set; } = [];
     public List<ToolbarItem> Toolbar { get; set; } = [];
     public List<HotkeyBinding> Hotkeys { get; set; } = [];
+    /// <summary>Phones with Aleste Link that this PC is paired with.</summary>
+    public List<LinkPhone> Phones { get; set; } = [];
     public List<HotDirectory> HotDirectories { get; set; } = [];
     public List<SearchQuery> SearchTemplates { get; set; } = [];
     public List<RenamePreset> RenamePresets { get; set; } = [];
 
     public AppSettings Clone() => JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(this, SettingsStore.Json), SettingsStore.Json)!;
 
+    private const string SetRenamer = "97FCA65646390D8C", DownloadHelper = "C1AC6A02A9035C59";
+
+    /// <summary>Two programs are known by the checksum of their name only. Tests give their own for names that they have made up.</summary>
+    internal static Func<string, string> KeyOf { get; set; } = name => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..SetRenamer.Length];
+
     /// <summary>
     /// Some small programs have become commands. Their buttons run the command and keep their hint and icon.
     /// Icons from the folders of these programs come along with this one, so that the folders are not needed.
+    /// Only whole names count: this happens at every start, and a program of somebody else would lose its button.
     /// </summary>
     internal static void UseBuiltInTools(List<ToolbarItem> items)
     {
@@ -196,9 +207,9 @@ public sealed class AppSettings
             {
                 (ToolbarKind.Script, "comparenames") => "cm_CompareNames",
                 (ToolbarKind.Program, "unzipfromlist") => "cm_UnzipEach",
-                (ToolbarKind.Program, var name) when name.EndsWith("4khelper", StringComparison.Ordinal) => "cm_DownloadedSet",
+                (ToolbarKind.Program, var name) when KeyOf(name) == DownloadHelper => "cm_DownloadedSet",
                 // With a list of files it adds zeros, with a directory it renames the ones below.
-                (ToolbarKind.Program, var name) when name.EndsWith("setrenamer", StringComparison.Ordinal) => item.Parameters.Contains("%L") ? "cm_PadNumbers" : "cm_RenameSets",
+                (ToolbarKind.Program, var name) when KeyOf(name) == SetRenamer => item.Parameters.Contains("%L") ? "cm_PadNumbers" : "cm_RenameSets",
                 _ => null,
             };
             if (command is not null) (item.Kind, item.Target, item.Parameters, item.StartPath) = (ToolbarKind.Command, command, "", "");
@@ -207,7 +218,7 @@ public sealed class AppSettings
                 "pad.ico" => "PadNumbers",
                 "unzipfromlist.exe" => "UnzipEach",
                 "compare by similar names.ico" => "CompareNames",
-                var name when item.Target is "cm_RenameSets" or "cm_PadNumbers" && name.EndsWith("sr.ico", StringComparison.Ordinal) => "RenameSets", // the one of the program
+                "nasr.ico" when item.Target is "cm_RenameSets" or "cm_PadNumbers" => "RenameSets", // the one of the program
                 _ => null,
             };
             if (item.Kind == ToolbarKind.Command && icon is not null) item.Icon = $@"%COMMANDER_PATH%\Icons\{icon}.ico";

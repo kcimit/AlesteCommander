@@ -22,17 +22,18 @@ internal static partial class FileCopy
     /// <param name="progress">Gets the bytes done so far. It may wait, and when it cancels, nothing is left of the copy.</param>
     public static void Run(string source, string target, int flags, Action<long> progress)
     {
+        bool isCancelled = false;
         CopyProgress callback = (_, transferred, _, _, _, _, _, _, _) =>
         {
             try { progress(transferred); }
-            catch (OperationCanceledException) { return 1; }
+            catch (OperationCanceledException) { isCancelled = true; return 1; }
             return 0;
         };
         bool ok = CopyFileEx(PathUtil.Extended(source), PathUtil.Extended(target), callback, 0, 0, flags);
         int error = Marshal.GetLastPInvokeError();
         GC.KeepAlive(callback);
         if (ok) return;
-        if (error == ErrorRequestAborted) throw new OperationCanceledException();
+        if (error == ErrorRequestAborted && isCancelled) throw new OperationCanceledException();
         throw Failure(error, target);
     }
 
@@ -43,17 +44,23 @@ internal static partial class FileCopy
     public static void Flush(string path)
     {
         const int invalidFunction = 1, notSupported = 50, invalidParameter = 87;
+        string full = PathUtil.Extended(path);
+        FileAttributes attributes = File.GetAttributes(full);
+        // The copy of a write protected file is so as well, and this needs the right to write.
+        bool isProtected = attributes.HasFlag(FileAttributes.ReadOnly);
+        if (isProtected) File.SetAttributes(full, attributes & ~FileAttributes.ReadOnly);
         try
         {
-            using SafeFileHandle file = File.OpenHandle(PathUtil.Extended(path), FileMode.Open, FileAccess.Write, FileShare.Read);
+            using SafeFileHandle file = File.OpenHandle(full, FileMode.Open, FileAccess.Write, FileShare.Read);
             RandomAccess.FlushToDisk(file);
         }
         catch (IOException e) when (Code(e) is invalidFunction or notSupported or invalidParameter) { } // some network drives do not know this
+        finally { if (isProtected) File.SetAttributes(full, attributes); }
     }
 
     /// <summary>The number that Windows has for an error.</summary>
     public static int Code(IOException error) => error.HResult & 0xFFFF;
 
     public static IOException Failure(int error, string path) =>
-        new($"{new Win32Exception(error).Message} ({path})", unchecked((int)0x80070000) | error);
+        new($"{LongNames.Explain(new Win32Exception(error).Message, error, path)} ({path})", unchecked((int)0x80070000) | error);
 }

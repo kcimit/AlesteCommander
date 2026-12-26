@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using AlesteCommander.Commands;
 using AlesteCommander.Core.Archives;
+using AlesteCommander.Core.Devices;
 using AlesteCommander.Core.Files;
 using AlesteCommander.Core.Operations;
 using AlesteCommander.Core.Rename;
@@ -128,7 +129,7 @@ public partial class MainWindow : IScriptBridge
         });
 
         // View
-        AddAsync("cm_Refresh", "Refresh", "View", _ => { Active.UpdateSpace(); return Active.RefreshAsync(); }, 0xE72C, Green);
+        AddAsync("cm_Refresh", "Refresh", "View", _ => { RefreshDrives(); Active.UpdateSpace(); return Active.RefreshAsync(); }, 0xE72C, Green);
         AddAsync("cm_FlatView", "Flat view (with subdirectories)", "View", _ => Active.Tab.IsFlat ? Active.NavigateAsync(Active.Tab.Path) : Active.IsArchive ? Task.CompletedTask : Active.ShowFlatAsync(null), 0xE8FD, Violet);
         AddAsync("cm_FlatViewSel", "Flat view of the marked directories", "View", _ => Active.IsArchive ? Task.CompletedTask : Active.ShowFlatAsync(Active.SelectedOrCurrent().Where(i => i.IsDirectory).Select(i => i.FullPath).ToList()));
         Add("cm_QuickView", "Quick view", "View", _ => ToggleQuickView(), 0xE8FF, Blue);
@@ -161,6 +162,7 @@ public partial class MainWindow : IScriptBridge
         Add("cm_RunTerm", "Open terminal", "Tools", _ => OpenTerminal(Active.DirectoryOrHome), 0xE756);
         Add("cm_Options", "Settings", "Tools", p => OpenSettings(p), 0xE713, Grey);
         Add("cm_DoAnyCmCommand", "All commands", "Tools", _ => ShowPalette(), 0xE8FD);
+        AddAsync("cm_PairPhone", "Pair a phone in the Wi-Fi (Aleste Link)", "Tools", _ => PairPhoneAsync(), 0xE8EA, Blue);
         Add("cm_About", "About Aleste Commander: version and changes", "Tools", _ => ShowAbout(), 0xE946, Blue);
         Add("cm_HelpIndex", "Keyboard help", "Tools", _ => new HelpWindow(this).Show(), 0xE897, Blue);
         Add("cm_OperationsViewer", "Pause or continue all operations", "Tools", _ => Operations.TogglePauseAll(), 0xE769);
@@ -276,26 +278,36 @@ public partial class MainWindow : IScriptBridge
     private async Task ExtractSelectionAsync(List<FileItem> items)
     {
         Listing listing = Active.Tab.Listing!;
-        if (ExtractDialog.Show(this, Describe(items.Select(i => i.FullPath).ToList()), Inactive.IsArchive || Places.IsPlace(Inactive.Tab.Path) ? Path.GetDirectoryName(listing.ArchiveFile!)! : Inactive.Tab.Path) is not { } answer) return;
+        if (ExtractDialog.Show(this, Describe(items.Select(i => i.FullPath).ToList()), Inactive.Tab.Listing?.Kind is not (LocationKind.Disk or LocationKind.Results) ? Path.GetDirectoryName(listing.ArchiveFile!)! : Inactive.Tab.Path) is not { } answer) return;
+        if (DeviceFiles.IsPath(answer.Target)) { ShowError("Archives cannot be extracted to a phone or camera. Extract them to a drive first."); return; }
         Active.Unmark(items.Select(i => i.FullPath));
         await Operations.Start(new ExtractOperation(listing.ArchiveFile!, items.Select(i => i.InnerPath!).ToList(), listing.InnerPath, PathUtil.FromInput(answer.Target, Path.GetDirectoryName(listing.ArchiveFile!)!)) { Prompts = _prompts, OverwriteAll = answer.Overwrite });
     }
 
     private async Task MakeDirectoryAsync()
     {
-        if (Active.Tab.Listing?.Kind != LocationKind.Disk) { ShowError("Directories cannot be created here."); return; }
+        bool onDevice = Active.Tab.Listing?.Kind == LocationKind.Device;
+        if (onDevice ? DeviceFiles.IsDevice(Active.Tab.Path) || Active.Tab.Listing!.IsFound : Active.Tab.Listing?.Kind != LocationKind.Disk) { ShowError("Directories cannot be created here."); return; }
         string? names = InputDialog.Show(this, "Create directory", "Name (a\\b creates both, | separates several):", Active.Current is { IsParent: false } item ? item.BaseName : "");
         if (string.IsNullOrWhiteSpace(names)) return;
         FilePanel panel = Active;
         string directory = panel.Tab.Path, first = "";
         await Task.Run(() =>
         {
+            if (onDevice)
+            {
+                var all = names.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(n => PathUtil.WithoutLooseEnds(n).Trim('\\')).Where(n => n.Length > 0).ToList();
+                DeviceFiles.MakeDirectories(directory, all);
+                first = all.Count > 0 ? all[0].Split('\\')[0] : "";
+                return;
+            }
             foreach (string name in names.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(PathUtil.WithoutLooseEnds))
             {
                 string path = PathUtil.Full(name, directory);
                 if (PathUtil.IsMisread(name)) throw new IOException($"\"{name}\" is not a valid name.");
                 if (NativeFind.Get(path) is not null) throw new IOException($"\"{name}\" already exists.");
-                Directory.CreateDirectory(PathUtil.Extended(path));
+                try { Directory.CreateDirectory(PathUtil.Extended(path)); }
+                catch (IOException e) { throw new IOException(LongNames.Explain(e, name), e); }
                 if (first.Length == 0) first = name.Split('\\', '/')[0];
             }
         });
@@ -315,6 +327,15 @@ public partial class MainWindow : IScriptBridge
             if (!Active.IsWritableArchive) { ShowError("Files can only be deleted from zip archives."); return; }
             if (!MessageDialog.Confirm(this, "Delete", $"Delete {Describe(items.Select(i => i.FullPath).ToList())} from the archive? This cannot be undone.", "Delete")) return;
             await Operations.Start(new ZipDeleteOperation(Active.Tab.Listing!.ArchiveFile!, items.Select(i => i.InnerPath!).ToList()) { Prompts = _prompts });
+            return;
+        }
+        if (Active.Tab.Listing?.Kind == LocationKind.Device)
+        {
+            var doomed = items.Select(i => i.FullPath).ToList();
+            string names = items.Count == 1 ? "" : "\n\n" + string.Join("\n", items.Take(8).Select(i => i.IsDirectory ? $"[{i.Name}]" : i.Name)) + (items.Count > 8 ? $"\n… and {items.Count - 8} more" : "");
+            if (doomed.Exists(p => DeviceFiles.IsDevice(PathUtil.Parent(p)!))) { ShowError("A whole storage of a device cannot be deleted. Open it first."); return; }
+            if (!MessageDialog.Confirm(this, "Delete", $"Delete {Describe(doomed)} from the device for good? It has no recycle bin, so this cannot be undone.{names}", "Delete")) return;
+            await Operations.Start(new DeviceDeleteOperation(doomed) { Prompts = _prompts });
             return;
         }
         string list = string.Join("\n", items.Take(8).Select(i => (i.IsDirectory ? "[" + i.Name + "]" : i.Name))) + (items.Count > 8 ? $"\n… and {items.Count - 8} more" : "");
@@ -371,6 +392,7 @@ public partial class MainWindow : IScriptBridge
         string directory = Inactive.Tab.Listing?.Kind == LocationKind.Disk ? Inactive.Tab.Path : Active.Tab.Path;
         if (ExtractDialog.Show(this, Describe(archives.Select(a => a.FullPath).ToList()), directory) is not { } answer) return;
         string target = PathUtil.FromInput(answer.Target, Active.Tab.Path);
+        if (DeviceFiles.IsPath(target)) { ShowError("Archives cannot be extracted to a phone or camera. Extract them to a drive first."); return; }
         await Task.WhenAll(archives.Select(a => Operations.Start(new ExtractOperation(a.FullPath, null, "",
             answer.SeparateDirectories ? Path.Combine(target, Path.GetFileNameWithoutExtension(a.Name)) : target) { Prompts = _prompts, OverwriteAll = answer.Overwrite }, queued: archives.Count > 1)));
     }
@@ -619,9 +641,18 @@ public partial class MainWindow : IScriptBridge
         if (files.Cut && done) Shell.ForgetCut(files.Paths);
     }
 
+    /// <summary>The menu of Explorer for a drive: eject, format, properties and the like.</summary>
+    private void ShowDriveMenu(FilePanel panel, string root, Point screen) => ShellMenu.Show(this, [root], screen, background: false, verb =>
+    {
+        if (verb != "open") return false;
+        Dispatcher.BeginInvoke(() => panel.OpenDrive(root));
+        return true;
+    }, mayRename: false);
+
     private void ShowContextMenu(bool background, Point screen)
     {
-        if (!Active.HasFiles || Active.Tab.Listing?.Kind is LocationKind.Archive or LocationKind.Server or null) return;
+        if (!background && Active.Tab.Path == Places.ThisPc && Active.SelectedOrCurrent() is [{ FullPath: [_, ':', '\\'] root }]) { ShowDriveMenu(Active, root, screen); return; }
+        if (!Active.HasFiles || Active.Tab.Listing?.Kind is LocationKind.Archive or LocationKind.Server or LocationKind.Device or null) return;
         var paths = background ? [Active.Tab.Path] : Active.SelectedOrCurrent().Select(i => i.FullPath).ToList();
         if (paths.Count == 0) paths = [Active.Tab.Path];
         // Explorer would open the menu of another file, the one without the dot.
@@ -647,7 +678,7 @@ public partial class MainWindow : IScriptBridge
         if (mask.StartsWith('>') && (Settings.SearchTemplates.Find(t => t.Name == mask[1..]) ?? Settings.SearchTemplates.Find(t => t.Name.Equals(mask[1..], StringComparison.OrdinalIgnoreCase))) is { } template)
         {
             FilePanel panel = Active;
-            if (template.Text.Length > 0 && panel.IsArchive) { ShowError("This template looks for a text. Files inside archives have to be extracted for that."); return; }
+            if (template.Text.Length > 0 && (panel.IsArchive || panel.Tab.Listing?.Kind == LocationKind.Device)) { ShowError("This template looks for a text. Files inside archives and on phones have to be copied to a drive for that."); return; }
             var search = new Core.Search.SearchEngine(template);
             long now = DateTime.UtcNow.Ticks;
             Listing? listing = panel.Tab.Listing;
@@ -699,9 +730,9 @@ public partial class MainWindow : IScriptBridge
 
     private async Task CalculateSpaceAsync()
     {
-        var items = Active.SelectedOrCurrent().Where(i => i.InnerPath is null).ToList();
+        var items = Active.SelectedOrCurrent();
         if (items.Count == 0) return;
-        var (bytes, files, directories) = await Active.MeasureAsync(items);
+        if (await Active.MeasureAsync(items) is not var (bytes, files, directories)) return;
         foreach (FileItem item in items)
             if (item.IsDirectory) directories++;
             else { bytes += item.Length; files++; }
@@ -734,15 +765,16 @@ public partial class MainWindow : IScriptBridge
         }
     }
 
-    private static PickerItem? DescribeDrive(DriveInfo drive)
+    private (PickerItem Item, bool IsAway) DescribeDrive(DriveInfo drive)
     {
+        string name = drive.Name.TrimEnd('\\').ToLowerInvariant();
+        var (state, label) = LookAtDrive(drive);
         try
         {
-            return drive.IsReady
-                ? new PickerItem(drive.Name.TrimEnd('\\').ToLowerInvariant(), $"{drive.VolumeLabel}  {drive.DriveFormat}", $"{SizeFormat.Format(drive.AvailableFreeSpace)} free of {SizeFormat.Format(drive.TotalSize)}", drive.Name)
-                : null;
+            if (state == DriveState.Ready) return (new PickerItem(name, $"{label}  {drive.DriveFormat}", $"{SizeFormat.Format(drive.AvailableFreeSpace)} free of {SizeFormat.Format(drive.TotalSize)}", drive.Name), false);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return (new PickerItem(name, Drives.Describe(state, label), "", drive.Name), state == DriveState.Away);
     }
 
     private async void PickDrive(FilePanel panel)
@@ -750,12 +782,12 @@ public partial class MainWindow : IScriptBridge
         SetActive(panel);
         var asked = Drives.All().Select(d => (d.Name, Answer: AskDrive(() => DescribeDrive(d)))).ToList();
         await Task.WhenAny(Task.WhenAll(asked.Select(a => a.Answer)), Task.Delay(DrivePatience));
-        var drives = asked.Select(a => a.Answer.IsCompletedSuccessfully ? a.Answer.Result : new PickerItem(a.Name.TrimEnd('\\').ToLowerInvariant(), "has not answered yet", "", a.Name)).OfType<PickerItem>().ToList();
-        for (int i = 0; i < drives.Count; i++)
+        var drives = asked.Select(a =>
         {
-            var icon = IconCache.GetDrive((string)drives[i].Value!);
-            drives[i] = drives[i] with { Icon = () => new Image { Source = icon, Width = 16, Height = 16 } };
-        }
+            var (item, isAway) = a.Answer.IsCompletedSuccessfully ? a.Answer.Result : (new PickerItem(a.Name.TrimEnd('\\').ToLowerInvariant(), "has not answered yet", "", a.Name), false);
+            var icon = IconCache.GetDrive(a.Name);
+            return item with { Icon = () => new Image { Source = icon, Width = 16, Height = 16, Opacity = isAway ? Controls.FileListView.Away : 1 } };
+        }).ToList();
         int selected = PathUtil.IsUnc(panel.Tab.Path) ? drives.Count : Math.Max(0, drives.FindIndex(d => PathUtil.Root((string)d.Value!) == PathUtil.Root(panel.Tab.Path)));
         drives.Add(new PickerItem(PathUtil.NetworkRoot, "Network, recycle bin, this PC, uninstaller", "", PathUtil.NetworkRoot));
         object? chosen = PickerDialog.Pick(this, "Drives", drives, 520, selected)?.Value;
@@ -778,14 +810,16 @@ public partial class MainWindow : IScriptBridge
 
     private void ShowPalette()
     {
-        var items = Commands.All.Select(c => new PickerItem(c.Title, c.Category, Commands.KeysFor(c.Name), c.Name)).OrderBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
+        var items = Commands.All.Select(c => new PickerItem(c.Title, c.Category, Commands.KeysFor(c.Name), c.Name, Hidden: c.Name)).OrderBy(i => i.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
         if (PickerDialog.Pick(this, "Commands", items, 720)?.Value is string name) Dispatcher.BeginInvoke(() => _ = RunCommandAsync(name));
     }
 
     private void OpenSearch()
     {
-        var marked = Active.Tab.View.Where(i => i is { IsSelected: true, IsDirectory: true } && Active.HasFiles && !Places.IsPlace(i.FullPath)).Select(i => i.FullPath).ToList();
-        new SearchWindow(this, marked.Count > 0 ? string.Join(";", marked.Select(d => d.Contains(';') ? $"\"{d}\"" : d)) : Active.DirectoryOrHome).Show();
+        // The entries of "This PC" are whole phones, whose paths are those of devices as well.
+        bool onDevice = Active.Tab.Listing?.Kind == LocationKind.Device;
+        var marked = Active.Tab.View.Where(i => i is { IsSelected: true, IsDirectory: true } && Active.HasFiles && !Places.IsPlace(i.FullPath) && (onDevice || !DeviceFiles.IsPath(i.FullPath))).Select(i => i.FullPath).ToList();
+        new SearchWindow(this, marked.Count > 0 ? string.Join(";", marked.Select(d => d.Contains(';') ? $"\"{d}\"" : d)) : onDevice ? Active.Tab.Path : Active.DirectoryOrHome).Show();
     }
 
     public void OpenSettings(string page = "") => new SettingsWindow(this, page).ShowDialog();

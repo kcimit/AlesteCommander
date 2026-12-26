@@ -25,6 +25,9 @@ public sealed class TempDirectory : IDisposable
         return path;
     }
 
+    /// <summary>A signal that never comes, for "waitfor /t 5". Two programs cannot wait for the same one, and the second would end at once.</summary>
+    public static string Nobody => $"Aleste{Guid.NewGuid():N}";
+
     public string Dir(string relative) => Directory.CreateDirectory(this[relative]).FullName;
 
     /// <summary>The same directory by the administrative share, which counts as another volume. Null where that share is turned off.</summary>
@@ -111,7 +114,41 @@ public sealed class FakePrompts : IOperationPrompts
     public string? Refused;
     public List<string> Places = [];
 
-    public ErrorChoice OnError(FileOperation operation, string message, string path) { Errors.Add($"{message} [{path}]"); return ErrorAnswer; }
+    /// <summary>What the user does about an error before answering.</summary>
+    public Action? BeforeAnswer;
+
+    public ErrorChoice OnError(FileOperation operation, string message, string path) { Errors.Add($"{message} [{path}]"); BeforeAnswer?.Invoke(); return ErrorAnswer; }
+    /// <summary>Answers about administrator rights, one after another. When there are no more, the item is skipped.</summary>
+    public Queue<ErrorChoice> DeniedAnswers = new();
+    public List<string> Denied = [];
+    /// <summary>What the user does in the window of Windows. Without an entry, they agree.</summary>
+    public Queue<bool> Grants = new();
+    public int Helpers;
+    /// <summary>So many helpers are gone before they are needed.</summary>
+    public int LostHelpers;
+
+    public ErrorChoice OnDenied(FileOperation operation, string message, string path) { Denied.Add(path); return DeniedAnswers.Count > 0 ? DeniedAnswers.Dequeue() : ErrorChoice.Skip; }
+
+    /// <summary>The helper is a thread here, and has no other rights than the test. See AdministratorTests.</summary>
+    public Administrator? StartAdministrator(FileOperation operation, CancellationToken ct)
+    {
+        Administrator? helper = Administrator.Start(pipe =>
+        {
+            if (Grants.Count > 0 && !Grants.Dequeue()) return null;
+            Helpers++;
+            new Thread(() => Administrator.Serve(pipe)) { IsBackground = true }.Start();
+            return Environment.ProcessId;
+        }, ct);
+        if (LostHelpers-- > 0) helper?.Dispose();
+        return helper;
+    }
+
+    public LongNameChoice LongNameAnswer = LongNameChoice.Cancel;
+    /// <summary>The shorter names that were proposed.</summary>
+    public List<string> Shorter = [];
+
+    public LongNameChoice OnLongName(FileOperation operation, string message, string path, string shorter) { Errors.Add($"{message} [{path}]"); Shorter.Add(shorter); return LongNameAnswer; }
+
     public (ConflictChoice, string?) OnConflict(FileOperation operation, Conflict conflict) { Conflicts++; Notes.Add(conflict.Note); return (ConflictAnswer, NewName); }
     public ProtectedChoice OnWriteProtected(FileOperation operation, string path) { Protected++; return ProtectedAnswer; }
     public bool MayChangeProtected(FileOperation operation, string archive) { Protected++; return ProtectedAnswer is ProtectedChoice.Yes or ProtectedChoice.All; }

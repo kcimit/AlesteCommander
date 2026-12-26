@@ -1,5 +1,149 @@
 # Changes in Aleste Commander
 
+## 0.21.1 (2026-12-26)
+
+- Operations that wait for their turn, for example when many zip files are unpacked, share one small field instead of an empty one with bars for each. It says how many are waiting and what comes next.
+  The arrow lists them, each with its own button to cancel it. What is cancelled there disappears at once.
+- Multi-rename, when a new name still belongs to another file of the list:
+  - When a file in a chain such as 1 → 2, 2 → 3, 3 → 4 cannot be renamed, those that wait for its name keep theirs, and the message says so. Before, one of them could be left with a temporary name such as `2.~ef958f6c…`.
+  - Files that change places all get their new names or all keep the old ones. This also works with very long names now.
+  - A directory and files in it can be renamed together, in whatever order they are listed.
+
+## 0.21.0 (2026-12-25)
+
+- "Find files" (Alt+F7) also searches phones and cameras, with a cable and in the Wi-Fi. It begins in the directory that the panel shows, or in the marked ones. Before, it began in your directory on C:.
+  - Names, dates, sizes, the depth and excluded directories work as on a drive. The contents of files cannot be searched there: copy them to a drive for that.
+  - F3 shows a file that was found, and "Show in panel" puts all of them into a tab, from which they can be copied, moved and deleted.
+  - When the phone is lost in the middle, the search tries once more, and otherwise says that there can be more files than it shows.
+- When a directory on a phone is moved together with files in it that are marked as well, there are no more errors about these files.
+
+## 0.20.0 (2026-12-25)
+
+- When a file gets a name with F2 that another file has already, the program asks whether to overwrite that one, and shows size and date of both. "Use this name" takes another name instead. Before, there was only a message, and the new name was lost.
+  For directories it stays a message.
+- The question about an existing file is not answered any more by an Enter key that is still held down from before.
+
+## 0.19.1 (2026-12-24)
+
+- A phone in the Wi-Fi that sleeps deeply gets more time to wake up, 20 seconds instead of 12, and is asked more often meanwhile.
+- When a phone in the Wi-Fi answers but the connection breaks at once, it is tried again by itself. When it does not work after all, the message also tells the reason.
+
+## 0.19.0 (2026-12-24)
+
+- A phone can be used in the Wi-Fi, without a cable, when it has the app Aleste Link. `cm_PairPhone` (Shift+F12, "Pair a phone in the Wi-Fi") pairs it with this PC: tap "Pair a PC" in the app, and compare the code that both show.
+  After that the phone is under "This PC" with "(Wi-Fi)" behind its name, and F3, F5, F6, F7, F8 and Space work there as with a cable.
+  - The connection is encrypted, and both sides know each other from the pairing. The internet is not needed.
+  - The phone can be browsed while files are copied to it, and several copies can run at the same time.
+  - When the Wi-Fi is lost for a moment, the copy is tried again by itself, up to 10 times, before you are asked. When the phone has got another address, it is looked for in the network.
+  - Every PC has to be paired for itself: the key of a PC stays in Windows and does not go along with the portable copy.
+- The list of all commands (Shift+F12) also finds a command by its name, such as `cm_PairPhone`.
+
+## 0.18.0 (2026-12-24)
+
+- "Compare names" has a new choice "Exact except extension": it finds the files with the same name whatever their extension is, for example `IMG_1.cr3` for `IMG_1.jpg`. Only what stands behind the last dot is left out.
+- The question that comes when the program is closed while files are still copied, moved or changed has clearer buttons: "Stop and exit" and "Keep running". Enter now keeps them running; before, it stopped them.
+
+## 0.17.0 (2026-12-24)
+
+- The progress of file operations has two bars, as in Double Commander: the upper one is the current file, the lower one the whole operation, each with its percentage. Operations without data, such as deleting, have only the lower one.
+- It no longer takes the whole width of the window. Operations that run at the same time stand side by side, and below each other only when there is no more room.
+- It shows the name of the current file; the hint has the whole path. Below that are the files and data done so far, the speed, and the time that is left.
+
+## 0.16.2 (2026-12-24)
+
+- Names that are too long for a phone or camera are not sent to it any more. A phone does not refuse such a name: it gave no answer for half a minute, and then the program asked to unlock it or to connect it again.
+  Now the question comes at once and tells the reason: 255 bytes are possible, and a Cyrillic letter takes two of them, so that is about 125 letters. "Shorten" copies the file with a shorter name and the same ending, such as `.mp3`,
+  and "Shorten all" does so for all others as well. When a file with the shorter name exists already, there is a question even after "Overwrite all", because it can be the copy of another file. New directories (F7) on a phone get the same message.
+- On drives, the message says as well when a name is too long, instead of "The filename, directory name, or volume label syntax is incorrect": when copying, moving, renaming and creating directories.
+  Many servers have the same limit as phones; when that can be the reason for an error, the message mentions it.
+
+## 0.16.1 (2026-12-24)
+
+- A panel that shows a directory on a phone shows new files while others are still copied to it. A phone answers nothing else while it receives a file, so most of these refreshes failed with "The device is busy with something else".
+  Now they wait until the current file has arrived, and the next file waits for them.
+- The same is true for everything else that is done on the phone meanwhile: opening a directory, F7, or a second copy. When a large file is on its way, that can take a moment; the status line says so, and Esc cancels.
+
+## 0.16.0 (2026-12-24)
+
+- Drives that are not available are faded: the slots of a card reader without a card, and network drives whose computer does not answer. That is so on the drive buttons, in the list of drives (Alt+F1, Alt+F2)
+  and, for the drives of this PC, on the page "This PC". They become normal when a card is inserted. Where Windows does not tell that, it is noticed when the drive is opened, or with Ctrl+R.
+  The list of drives left such drives out before.
+- A right click on a drive button opens the menu of the Explorer for the drive, with "Eject", "Format", "Properties" and what other programs have added. "Open" in it opens the drive in the panel.
+  The page "This PC" has the same menu.
+- The hint of a drive button says when the drive is locked by BitLocker.
+
+## 0.15.0 (2026-12-23)
+
+- Existing files can be overwritten only when their size is different. "Overwrite if the size is different" is in the copy dialog and in the question about an existing file, for drives, phones and archives.
+  Files of the same size are skipped, whatever their dates are. That helps when another program has left incomplete copies, or when the dates got lost.
+- Copying from network drives begins sooner. Before anything is copied, everything is counted, and now eight directories at once are read for that, which was about three times as fast on a drive in a wireless network.
+  The same is true for packing, checksums, deleting and the sizes of directories.
+- When the connection to a server is lost while files are copied, the program tries again by itself, up to 10 times for each file and for a little more than a minute, and only then asks. The progress line shows
+  `connection lost, retry 3 of 10`. The file begins anew, and an old file at the target stays until the new one is complete. Other errors, such as missing rights, are asked about at once as before.
+  - Before the next try, the incomplete copy is removed that the lost connection has left behind. Before, "Retry" could only fail then, because the file existed already.
+- No unfinished file stays at the target when copying or moving was interrupted, also from phones and archives. When the server does not answer any more, the file is named, and removed as soon as the server is back, as long as
+  the program is open. A file that you have put there yourself meanwhile stays. Files that were complete already stay as well.
+- While an operation still counts, it says so and shows how many files and how much data were found so far, instead of `0/0   0 %`.
+- Phones and cameras:
+  - A panel that shows the directory on the device shows new files every few seconds while others are still copied, not only at the end.
+  - When the connection breaks in the middle of a copy, connect the device again and choose "Retry": the copy goes on. Before, every further try failed.
+  - Copying, moving or deleting many marked files begins sooner, because their directory is read only once. A device that does not answer no longer holds up the others.
+  - A path never leads to another device of the same kind, also when Windows shows the same name for both. Phones with USB debugging are found again after another use of the cable is chosen.
+  - A camera whose two cards have the same name can be used: they get numbers. Of two files that look the same in the panel, the wrong one is no longer deleted; the program refuses instead.
+  - A copy that is incomplete or damaged and could not be deleted from the device is named at the end, also after "Cancel". "Retry" after a replacement that has failed halfway only does what is left.
+  - "Overwrite older" asks when the device does not tell the date of a file. A file on the PC that is replaced from a device keeps its rights, its compression and its date of creation, and an encrypted one is only replaced after a question.
+  - A file with an impossible date no longer ends the whole copy, a file on the PC can be overwritten by typing its path, and a mark does not spread to a file whose name differs only in upper and lower case.
+  - No error windows by themselves when a phone is switched to charging: the panel goes back to "This PC". A slow drive no longer makes a phone look disconnected.
+  - Cancelling ends after a few seconds, also when the device hangs, and a directory can be opened while a large file is copied to the device.
+- A panel whose network share does not answer for a moment stays in its directory instead of going to "Network".
+
+## 0.14.0 (2026-12-23)
+
+- Phones and cameras open in the panel instead of the Explorer: `\\`, "This PC", and Enter on the device. F5 and F6 copy and move files in both directions, with progress, cancel, verifying and the usual questions about
+  existing files. F3 views a file, F7 creates directories, F8 deletes after a question, for good, because these devices have no recycle bin. A phone has to be unlocked and set to "File transfer".
+  - A moved file is deleted only after its copy has arrived completely, and only when it was not changed meanwhile. An old file on the device is replaced only by a complete new one.
+  - Everything else, such as editing, packing or renaming, has to be done with a copy on a drive, and says so.
+- "This PC" shows by itself when a phone, a camera or a drive was connected or removed. A phone is found again when you choose another use of the USB cable on it, which gives it another address in Windows.
+- The sizes of directories inside archives are calculated as well, with Space, F3, the button for the sizes of all directories, the occupied space and the quick view. They are the sizes of the files when unpacked. Nothing is unpacked for that.
+
+## 0.13.2 (2026-12-23)
+
+- Calculating the sizes of directories (Space, F3, Ctrl+L and the like) ends when you go to another directory in that tab or close the tab. Before, it went on unseen and kept the drive busy. A refresh does not end it, nor does another tab in front.
+- The taskbar button shows the same progress as the window. Before, an operation that had ended meanwhile, such as deleting a file, made a long copy look nearly done. When several run at once,
+  it shows how much of all their data is done.
+
+## 0.13.1 (2026-12-23)
+
+- Changing only upper and lower case in the name of a directory in a protected place could delete it when it was empty, and empty directories in it. Now it is renamed.
+- Deleting or moving a protected directory asks about administrator rights once, and before anything is copied, instead of once for each file.
+- Files in protected directories: "Retry" works after the program that had the old file open was closed, write protected files can replace others, and one file can replace another in the same directory.
+- No administrator is needed any more for overwriting a file that you may change yourself, even when its directory is protected, or for copying links to directories into `C:\`.
+- The process with administrator rights could be led to other files by a program that exchanged directories for links at the right moment. Now it holds on to what it has checked.
+- Toolbar: a button for another program is no longer taken for one of the built-in helpers because its name ends in the same way.
+- Portable copy: helpers that ask for administrator rights and those with 32 bits start again. Renewing the copy while a helper is open leaves its .NET complete and says what to close.
+
+## 0.13.0 (2026-12-23)
+
+- When something cannot be deleted, moved or copied only because administrator rights are missing, for example in `C:\` or `C:\Program Files`, the program asks whether to do it as administrator. Only that step gets these rights,
+  the program itself does not. "Skip" stays the answer of Enter.
+- "As administrator" counts for this file or directory and everything below it, "All as administrator" for the whole operation. A file that is replaced keeps its rights and its date of creation.
+- Not included: new directories (F7), renaming, the editor, archives, and network drives.
+
+## 0.12.1 (2026-12-23)
+
+- When another order was chosen while a drive or directory was still loading, the arrow moved to the new column, but the files came in the old order. Now they always have the order that the arrow shows.
+
+## 0.12.0 (2026-12-23)
+
+- The folder of the program can be carried to other computers: it holds the settings in `config` and .NET in `dotnet`, so nothing has to be installed there. Programs in `Programs` that need .NET
+  use the same one.
+- `Publish-Portable.ps1` makes such a folder, and brings the versions of .NET that the programs in it need.
+
+## 0.11.0 (2026-12-23)
+
+- When the files of a computer in your own network come through a VPN such as Tailscale, an orange line above the panel says so, because that can be many times slower. Point at it to see the direct address
+  and how to get there. It works for `\\computer\share` and for drive letters, but not for paths with a number instead of a name.
+
 ## 0.10.1 (2026-12-23)
 
 - Copying and moving always start from the panel that was used last. Before, they could go in the wrong direction: Tab led to the other panel and back again when it was held down a little too long,

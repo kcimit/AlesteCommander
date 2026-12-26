@@ -22,6 +22,9 @@ public sealed class FileItem
     /// <summary>What has this icon, when it is not the item itself: a file, a drive such as "c:\", or a name of the shell.</summary>
     public string? Icon { get; init; }
 
+    /// <summary>A drive that is not available, such as a card reader without a card. It is shown faded.</summary>
+    public bool IsAway { get; init; }
+
     /// <summary>Set for the entries of the uninstaller, which are no files.</summary>
     public InstalledProgram? Program { get; init; }
 

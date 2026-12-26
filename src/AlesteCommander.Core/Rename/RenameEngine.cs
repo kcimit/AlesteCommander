@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 using AlesteCommander.Core.Files;
+using AlesteCommander.Core.Operations;
 
 namespace AlesteCommander.Core.Rename;
 
@@ -98,7 +99,7 @@ public static partial class RenameEngine
         var duplicates = targets.GroupBy(t => t, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var sources = items.Select(i => i.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return items.Select((item, i) => new RenameRow(item, names[i],
-            error ?? (!PathUtil.IsValidName(names[i]) ? "Invalid name"
+            error ?? (names[i].Length > LongNames.Most ? "Name too long" : !PathUtil.IsValidName(names[i]) ? "Invalid name"
                 : duplicates.Contains(targets[i]) ? "Duplicate name"
                 : names[i] != PathUtil.FileName(item.FullPath) && !sources.Contains(targets[i]) && exists(targets[i]) ? Exists
                 : null))).ToList();
@@ -165,32 +166,93 @@ public static partial class RenameEngine
     }
 
     /// <summary>
-    /// Renames all valid rows. Names that are still taken by another row are reached through temporary ones,
-    /// so swapping a.txt and b.txt works. Returns the performed renames, newest first, for undoing.
+    /// Renames all valid rows and overwrites nothing. A name that another row still has must become free first. So a chain such as 1 → 2, 2 → 3 begins at its end, and when a file keeps its name,
+    /// those that wait for it keep theirs. Only a circle, such as two files that change places, needs a temporary name. Returns the performed renames, newest first, for undoing.
     /// </summary>
-    public static (List<(string From, string To)> Done, List<string> Errors) Execute(IEnumerable<RenameRow> rows)
-    {
-        var done = new List<(string, string)>();
-        var errors = new List<string>();
-        var work = rows.Where(r => r.Changes && r.Error is null)
-            .Select(r => (From: r.Item.FullPath, To: PathUtil.Combine(Path.GetDirectoryName(r.Item.FullPath)!, r.NewName))).ToList();
-        var taken = work.Select(w => w.From).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var second = new List<(string Temporary, string From, string To)>();
+    public static (List<(string From, string To)> Done, List<string> Errors) Execute(IEnumerable<RenameRow> rows) => Execute(rows, MoveItem);
 
-        foreach (var (from, to) in work)
+    /// <param name="move">Gives one file or directory a new path. Tests give their own, which loses the connection.</param>
+    internal static (List<(string From, string To)> Done, List<string> Errors) Execute(IEnumerable<RenameRow> rows, Action<string, string> move)
+    {
+        var done = new List<(string From, string To)>();
+        var errors = new List<string>();
+        // What lies in a directory comes before the directory itself, because its path is only good until then.
+        var work = rows.Where(r => r.Changes && r.Error is null)
+            .Select(r => (From: r.Item.FullPath, To: PathUtil.Combine(Path.GetDirectoryName(r.Item.FullPath)!, r.NewName)))
+            .OrderByDescending(w => w.From.Count(c => c == '\\')).ToList();
+        var holders = Enumerable.Range(0, work.Count).ToLookup(i => work[i].From, StringComparer.OrdinalIgnoreCase);
+        var (seen, isRenamed) = (new bool[work.Count], new bool[work.Count]);
+
+        for (int start = 0; start < work.Count; start++)
         {
-            bool blocked = taken.Contains(to) && !from.Equals(to, StringComparison.OrdinalIgnoreCase);
-            string target = blocked ? $"{from}.~{Guid.NewGuid():N}" : to;
-            if (!Move(from, target, errors)) continue;
-            if (blocked) second.Add((target, from, to));
-            else done.Insert(0, (from, to));
+            var chain = new List<int>();
+            int next = start;
+            for (; next >= 0 && !seen[next]; next = Holder(next))
+            {
+                seen[next] = true;
+                chain.Add(next);
+            }
+            if (chain.IndexOf(next) is >= 0 and var circle)
+            {
+                ChangePlaces(chain[circle..]);
+                chain.RemoveRange(circle, chain.Count - circle);
+            }
+            for (int i = chain.Count - 1; i >= 0; i--)
+            {
+                var (from, to) = work[chain[i]];
+                if (Holder(chain[i]) is >= 0 and var holder && !isRenamed[holder] && NativeFind.Get(to) is not null) errors.Add(Kept(from, to, to));
+                else if (isRenamed[chain[i]] = Move(from, to, from, to)) done.Add((from, to));
+            }
         }
-        foreach (var (temporary, from, to) in second)
-        {
-            if (Move(temporary, to, errors)) done.Insert(0, (from, to));
-            else Move(temporary, from, errors);
-        }
+        done.Reverse();
         return (done, errors);
+
+        // The row whose file still has the new name of this one, or -1. Directories of Linux can hold "a" beside "A", so the same letters come first.
+        int Holder(int row) => holders[work[row].To].Where(h => h != row).OrderByDescending(h => work[h].From == work[row].To).FirstOrDefault(-1);
+
+        // Each of these wants the name of the next one, and the last one that of the first. Either all get their new names or all keep the old ones.
+        void ChangePlaces(List<int> circle)
+        {
+            var (first, target) = work[circle[0]];
+            string aside = PathUtil.Combine(Path.GetDirectoryName(first)!, $"~{Guid.NewGuid().ToString("N")[..12]}{LongNames.EndingOf(PathUtil.FileName(first))}");
+            List<(string From, string To)> steps = [(first, aside), .. circle.Skip(1).Reverse().Select(i => work[i]), (aside, target)];
+            for (int step = 0; step < steps.Count; step++)
+            {
+                var (from, to) = steps[step];
+                string failed = from == aside ? first : from;
+                if (Move(from, to, failed, to == aside ? target : to)) continue;
+                errors.AddRange(circle.Select(i => work[i]).Where(w => w.From != failed).Select(w => Kept(w.From, w.To, failed)));
+                // What cannot go back counts as renamed, so that the panels find it, and "Undo" as well.
+                for (int back = step - 1; back >= 0; back--)
+                    if (!Move(steps[back].To, steps[back].From, steps[back].To, steps[back].From)) done.Add(steps[back]);
+                return;
+            }
+            foreach (int i in circle) isRenamed[i] = true;
+            done.AddRange(circle.Select(i => work[i]));
+        }
+
+        bool Move(string from, string to, string shownFrom, string shownTo)
+        {
+            try
+            {
+                move(from, to);
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                errors.Add($"{PathUtil.FileName(shownFrom)} → {PathUtil.FileName(shownTo)}: {LongNames.Explain(e, to)}");
+                return false;
+            }
+        }
+
+        static string Kept(string from, string to, string other) => $"{PathUtil.FileName(from)} → {PathUtil.FileName(to)}: Not renamed, because \"{PathUtil.FileName(other)}\" keeps its name.";
+    }
+
+    private static void MoveItem(string from, string to)
+    {
+        string source = PathUtil.Extended(from), target = PathUtil.Extended(to);
+        if (Directory.Exists(source)) Directory.Move(source, target);
+        else File.Move(source, target);
     }
 
     /// <summary>Gives renamed files their old names back. Those that keep their new ones, for whatever reason, are in Left and can be tried again.</summary>
@@ -246,19 +308,31 @@ public static partial class RenameEngine
         return there == parent && name == PathUtil.FileName(path) ? path : PathUtil.Combine(there, name);
     }
 
-    private static bool Move(string from, string to, List<string> errors)
+    /// <summary>The file as it is now, for a question about both. Throws when it cannot take the place of the other one.</summary>
+    public static FileItem MayReplace(FileItem file, FileItem old)
     {
-        try
-        {
-            string source = PathUtil.Extended(from), target = PathUtil.Extended(to);
-            if (Directory.Exists(source)) Directory.Move(source, target);
-            else File.Move(source, target);
-            return true;
-        }
+        string own = PathUtil.FileName(file.FullPath);
+        // The other name is its own as well when that is the short one, such as LONGNA~1.TXT.
+        if (file.IsDirectory || old.IsDirectory || old.Name.Equals(own, StringComparison.OrdinalIgnoreCase)) throw new IOException($"\"{PathUtil.FileName(old.FullPath)}\" already exists.");
+        if (file.IsLink && TransferOperation.LeadsTo(file, old)) throw new IOException($"\"{own}\" is a link to the file that it would replace: {old.FullPath}");
+        return NativeFind.Find(file.FullPath) ?? throw new FileNotFoundException("Not found: " + file.FullPath);
+    }
+
+    /// <summary>Gives one file or directory a new name in its directory.</summary>
+    /// <param name="old">The file with that name, as it was when the user agreed to replace it. Null when there was none.</param>
+    public static void Rename(FileItem item, string target, FileItem? old)
+    {
+        string from = PathUtil.Extended(item.FullPath), to = PathUtil.Extended(target);
+        if (item.IsDirectory) { Directory.Move(from, to); return; }
+        if (old is null || NativeFind.Find(target) is not { } now) { File.Move(from, to); return; }
+        if ((now.Length, now.ModifiedUtcTicks, now.IsDirectory) != (old.Length, old.ModifiedUtcTicks, false)) throw new IOException($"It was changed meanwhile, so it was not replaced: {target}");
+        TransferOperation.Unprotect(now);
+        try { File.Move(from, to, overwrite: true); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            errors.Add($"{PathUtil.FileName(from)} → {PathUtil.FileName(to)}: {e.Message}");
-            return false;
+            if (NativeFind.Get(target) is not null) File.SetAttributes(to, now.Attributes);
+            // Windows does not tell which of the two is meant.
+            throw new IOException($"{PathUtil.FileName(target)} could not be replaced. One of the two files may be in use, or you may not have the rights.\n\n{e.Message}", e);
         }
     }
 }

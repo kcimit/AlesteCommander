@@ -13,8 +13,10 @@ public static class TargetPath
     /// Interprets the text of the copy dialog. A directory (existing, or ending in a backslash) receives the items,
     /// a mask such as *.bak renames them, and any other text is the new name of a single item.
     /// </summary>
-    public static List<TransferItem> Resolve(IReadOnlyList<string> sources, string target, string baseDirectory)
+    /// <param name="isDirectory">Tells whether a directory exists, where Windows does not know that.</param>
+    public static List<TransferItem> Resolve(IReadOnlyList<string> sources, string target, string baseDirectory, Func<string, bool>? isDirectory = null)
     {
+        isDirectory ??= path => Directory.Exists(PathUtil.Extended(path));
         target = Environment.ExpandEnvironmentVariables(target.Trim().Trim('"')).Replace('/', '\\');
         if (target.Length == 0) throw new ArgumentException("Enter a target path.");
         string last = target[(target.LastIndexOf('\\') + 1)..];
@@ -25,7 +27,7 @@ public static class TargetPath
             directory = PathUtil.Parent(directory)!;
             mask = last is "*.*" or "*" ? null : last;
         }
-        else if (last.Length > 0 && sources.Count == 1 && !Directory.Exists(PathUtil.Extended(directory)))
+        else if (last.Length > 0 && sources.Count == 1 && !isDirectory(directory))
         {
             // A new name is typed, so it may not end in what Windows cannot handle.
             return [new TransferItem(sources[0], directory.TrimEnd('.', ' '))];

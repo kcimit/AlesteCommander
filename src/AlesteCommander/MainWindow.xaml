@@ -18,8 +18,8 @@
 
         <Grid x:Name="Panels" Grid.Row="1" />
 
-        <!-- Running copies and other jobs -->
-        <StackPanel x:Name="OperationList" Grid.Row="2" />
+        <!-- Running copies and other jobs, side by side, and last those that wait -->
+        <WrapPanel x:Name="OperationList" Grid.Row="2" />
 
         <!-- Output of commands and scripts -->
         <Grid x:Name="ConsolePane" Grid.Row="3" Background="{DynamicResource Ac.ListBack}">

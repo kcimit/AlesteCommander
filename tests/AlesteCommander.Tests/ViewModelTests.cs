@@ -38,6 +38,7 @@ public sealed class FakeHost : IAppHost
     public Task EditFileAsync(string path) { Log.Add("edit " + path); return Task.CompletedTask; }
     public Task GoToAsync(string directory, string name) { Log.Add($"go to {directory} {name}"); return Task.CompletedTask; }
     public Task ShowResultsAsync(IReadOnlyList<FileItem> items, string origin) { Log.Add($"show {items.Count} from {origin}"); return Task.CompletedTask; }
+    public Task<string?> FetchAsync(FileItem file) { Log.Add("fetch " + file.FullPath); return Task.FromResult<string?>(@"C:\copy\" + file.Name); }
 }
 
 public sealed class FakeDialogs : IDialogs
